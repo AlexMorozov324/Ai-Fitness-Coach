@@ -38,7 +38,6 @@ export const ProfileView = ({ user, initialProfile, onSave, onBack, isAnalyzing 
       availableEquipment: formData.availableEquipment || "Bodyweight only",
       timeCommitment: formData.timeCommitment || "",
       goals: formData.goals || "",
-      expertSuggestions: initialProfile?.expertSuggestions || "Analysis pending...",
       lastAnalysisDate: initialProfile?.lastAnalysisDate || new Date().toISOString(),
       currentProgram: initialProfile?.currentProgram // Preserve existing program if any
     };

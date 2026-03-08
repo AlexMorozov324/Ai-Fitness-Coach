@@ -44,8 +44,8 @@ export interface UserProfile {
   // --- Existing Data ---
   birthday?: string;
   interests?: string;
-  goals: string; 
-  expertSuggestions: string; 
+  goals: string;
+  expertSuggestions?: string; // reserved for future AI analysis output
   
   // --- The Active Program ---
   currentProgram?: WorkoutProgram; 
@@ -54,16 +54,3 @@ export interface UserProfile {
 }
 
 export type ViewState = "auth" | "dashboard" | "live" | "profile" | "chat";
-
-// ---- Live exercise types (non-breaking additions) ----
-export type ExerciseName = "Squat" | "PushUp" | "ShoulderPress" | "Idle";
-export type ExercisePhase = "up" | "down";
-
-export type ExerciseAnalysis = {
-  exercise: ExerciseName;
-  reps: number;
-  phase: ExercisePhase;
-  detectedError: string;
-  feedback: string;
-  isGoodForm: boolean;
-};

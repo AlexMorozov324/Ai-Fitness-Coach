@@ -139,6 +139,8 @@ const App = () => {
   return (
     <DashboardView
       user={currentUser!}
+      sessions={sessions}
+      profile={currentProfile}
       onStartSession={handleStartSession}
       onLogout={handleLogout}
       onNavigateToProfile={() => setView("profile")}

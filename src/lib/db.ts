@@ -1,5 +1,5 @@
 
-import { WorkoutSession, UserProfile } from "./types";
+import { WorkoutSession, UserProfile } from "../types";
 
 class GymDatabase {
   private dbName = "GymTrainerDB";

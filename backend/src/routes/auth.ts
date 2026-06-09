@@ -1,0 +1,64 @@
+import { Router } from 'express';
+import bcrypt from 'bcryptjs';
+import jwt from 'jsonwebtoken';
+import { getDb } from '../db/client';
+
+export const authRouter = Router();
+
+const jwtSecret = () => process.env.JWT_SECRET || 'dev-secret';
+
+authRouter.post('/register', (req, res) => {
+  const { username, password, displayName } = req.body as {
+    username?: string;
+    password?: string;
+    displayName?: string;
+  };
+
+  if (!username?.trim() || !password?.trim()) {
+    res.status(400).json({ error: 'Username and password required' });
+    return;
+  }
+
+  const db = getDb();
+  const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username.trim());
+  if (existing) {
+    res.status(409).json({ error: 'Username already taken' });
+    return;
+  }
+
+  const hash = bcrypt.hashSync(password, 12);
+  const name = (displayName || username).trim();
+  const result = db
+    .prepare('INSERT INTO users (username, display_name, password_hash) VALUES (?, ?, ?)')
+    .run(username.trim(), name, hash);
+
+  const userId = result.lastInsertRowid as number;
+  db.prepare('INSERT INTO profiles (user_id) VALUES (?)').run(userId);
+
+  const token = jwt.sign({ userId, username: username.trim() }, jwtSecret(), { expiresIn: '7d' });
+  res.json({ token, user: { username: username.trim(), displayName: name } });
+});
+
+authRouter.post('/login', (req, res) => {
+  const { username, password } = req.body as { username?: string; password?: string };
+
+  if (!username?.trim() || !password?.trim()) {
+    res.status(400).json({ error: 'Username and password required' });
+    return;
+  }
+
+  const db = getDb();
+  const user = db.prepare('SELECT * FROM users WHERE username = ?').get(username.trim()) as
+    | { id: number; username: string; display_name: string; password_hash: string }
+    | undefined;
+
+  if (!user || !bcrypt.compareSync(password, user.password_hash)) {
+    res.status(401).json({ error: 'Invalid username or password' });
+    return;
+  }
+
+  const token = jwt.sign({ userId: user.id, username: user.username }, jwtSecret(), {
+    expiresIn: '7d',
+  });
+  res.json({ token, user: { username: user.username, displayName: user.display_name } });
+});

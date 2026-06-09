@@ -3,6 +3,11 @@
 .env.local
 .env.*.local
 
+# Database file
+*.db
+*.db-shm
+*.db-wal
+
 # Logs
 logs
 *.log
@@ -27,3 +32,6 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
+
+# Local Claude Code config/transcripts
+.claude/

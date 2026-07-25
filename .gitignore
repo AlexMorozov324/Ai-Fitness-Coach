@@ -3,6 +3,11 @@
 .env.local
 .env.*.local
 
+# Database file
+*.db
+*.db-shm
+*.db-wal
+
 # Logs
 logs
 *.log
@@ -16,6 +21,10 @@ node_modules
 dist
 dist-ssr
 *.local
+
+# Local-only archive of old notes/prototypes (kept on disk, not in the repo)
+_archive/
+
 
 # Editor directories and files
 .vscode/*

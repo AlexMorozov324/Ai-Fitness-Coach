@@ -4,9 +4,12 @@ import OpenAI from 'openai';
 import { getDb } from '../db/client';
 import { autoRegulate } from './autoRegulate';
 import { calculateNutritionTargets } from './aiService';
+import { MUSCLE_GROUPS } from './muscleGroups';
 import { WorkoutProgram, WorkoutSession, UserProfile } from '../types';
 
-const EXERCISE_ENUM = [
+// Exported so tests can assert this stays in sync with the camera-trackable
+// exercise set (frontend EXERCISE_ANALYZERS in LiveSessionView.tsx / pose.ts).
+export const EXERCISE_ENUM = [
   'Squat',
   'PushUp',
   'ShoulderPress',
@@ -26,15 +29,6 @@ const programExerciseSchema = z.object({
   coachNotes: z.string().describe('Short coaching cue for this exercise.'),
 });
 
-const MUSCLE_GROUPS: Record<string, string[]> = {
-  Squat: ['Quads', 'Glutes', 'Hamstrings'],
-  Lunge: ['Quads', 'Glutes', 'Hamstrings'],
-  PushUp: ['Chest', 'Triceps', 'Shoulders'],
-  ShoulderPress: ['Shoulders', 'Triceps'],
-  BicepCurl: ['Biceps'],
-  LateralRaise: ['Shoulders'],
-  TricepDip: ['Triceps', 'Chest'],
-};
 
 export interface ToolBundle {
   // LangGraph's createReactAgent accepts any structured tool; loose type avoids deep generic noise.

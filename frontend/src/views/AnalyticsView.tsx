@@ -17,6 +17,7 @@ const EXERCISE_COLORS: Record<string, string> = {
   Lunge: "#fb923c",
   BicepCurl: "#a78bfa",
   LateralRaise: "#facc15",
+  TricepDip: "#2dd4bf",
 };
 
 export const AnalyticsView = ({ onBack }: Props) => {
@@ -232,7 +233,7 @@ export const AnalyticsView = ({ onBack }: Props) => {
                     contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8 }}
                     labelStyle={{ color: "#94a3b8" }}
                     itemStyle={{ color: "#f472b6" }}
-                    formatter={(v: number) => [`${v} kg`, "Weight"]}
+                    formatter={(v) => [`${v} kg`, "Weight"]}
                   />
                   <Line type="monotone" dataKey="weight_kg" stroke="#f472b6" strokeWidth={2} dot={{ r: 4, fill: "#f472b6" }} activeDot={{ r: 6 }} />
                 </LineChart>

@@ -107,16 +107,3 @@ CREATE TABLE IF NOT EXISTS saved_programs (
   created_at TEXT    NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
-
-CREATE TABLE IF NOT EXISTS exercises_kb (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  exercise_id TEXT    UNIQUE NOT NULL,
-  name        TEXT    NOT NULL,
-  category    TEXT,
-  equipment   TEXT,
-  muscles     TEXT,
-  level       TEXT,
-  chunk_text  TEXT    NOT NULL,
-  embedding   BLOB    NOT NULL,
-  created_at  TEXT    NOT NULL DEFAULT (datetime('now'))
-);

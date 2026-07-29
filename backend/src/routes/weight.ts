@@ -14,9 +14,17 @@ weightRouter.get('/', (req: AuthRequest, res: Response) => {
 });
 
 weightRouter.post('/', (req: AuthRequest, res: Response) => {
-  const { weightKg, date } = req.body as { weightKg: number; date?: string };
+  const { weightKg, date } = req.body as { weightKg?: unknown; date?: unknown };
+
+  if (typeof weightKg !== 'number' || !Number.isFinite(weightKg) || weightKg <= 0 || weightKg > 500) {
+    res.status(400).json({ error: 'weightKg must be a positive number (kg)' });
+    return;
+  }
+
   const db = getDb();
-  const day = date || new Date().toISOString().slice(0, 10);
+  const day = (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))
+    ? date
+    : new Date().toISOString().slice(0, 10);
 
   db.prepare(`
     INSERT INTO body_weight_logs (user_id, date, weight_kg)

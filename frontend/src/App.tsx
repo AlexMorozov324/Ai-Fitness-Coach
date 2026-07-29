@@ -70,16 +70,27 @@ const App = () => {
   const handleSaveProfile = async (profile: UserProfile) => {
     setIsAnalyzing(true);
     try {
+      // Save the intake data FIRST so a failed AI call can never lose what the
+      // user just typed into the form.
+      await api.saveProfile(profile);
+      setCurrentProfile(profile);
+    } catch (err) {
+      setIsAnalyzing(false);
+      alert(`Could not save your profile: ${err instanceof Error ? err.message : "server unreachable"}. Please check that the backend is running and try again.`);
+      return; // stay on the profile form — nothing was saved
+    }
+
+    try {
       const newProgram = await api.generateProgram(profile, sessions);
       const finalProfile: UserProfile = {
         ...profile,
-        currentProgram: newProgram || profile.currentProgram,
-        lastAnalysisDate: newProgram
-          ? new Date().toISOString()
-          : (profile.lastAnalysisDate ?? new Date().toISOString()),
+        currentProgram: newProgram,
+        lastAnalysisDate: new Date().toISOString(),
       };
       await api.saveProfile(finalProfile);
       setCurrentProfile(finalProfile);
+    } catch {
+      alert("Your profile was saved, but the AI couldn't generate a workout program right now. You can retry from the Profile page, build a program manually, or ask the AI Coach in chat.");
     } finally {
       setIsAnalyzing(false);
       setView("dashboard");

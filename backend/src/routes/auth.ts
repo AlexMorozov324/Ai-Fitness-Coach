@@ -18,6 +18,14 @@ authRouter.post('/register', (req, res) => {
     res.status(400).json({ error: 'Username and password required' });
     return;
   }
+  if (username.trim().length > 40) {
+    res.status(400).json({ error: 'Username too long (max 40 characters)' });
+    return;
+  }
+  if (password.length < 4) {
+    res.status(400).json({ error: 'Password must be at least 4 characters' });
+    return;
+  }
 
   const db = getDb();
   const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username.trim());

@@ -22,6 +22,10 @@ dist
 dist-ssr
 *.local
 
+# Local-only archive of old notes/prototypes (kept on disk, not in the repo)
+_archive/
+
+
 # Editor directories and files
 .vscode/*
 !.vscode/extensions.json
@@ -32,4 +36,3 @@ dist-ssr
 *.njsproj
 *.sln
 *.sw?
-

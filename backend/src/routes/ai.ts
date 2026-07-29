@@ -21,10 +21,19 @@ aiRouter.post('/chat', async (req: AuthRequest, res: Response, next) => {
   try {
     const { message, history, profile, sessions } = req.body;
 
+    if (typeof message !== 'string' || !message.trim()) {
+      res.status(400).json({ error: 'message is required' });
+      return;
+    }
+    if (message.length > 4000) {
+      res.status(400).json({ error: 'Message too long (max 4000 characters)' });
+      return;
+    }
+
     const result = await invokeCoachAgent({
       userId: req.user!.userId,
       message,
-      history: history || [],
+      history: Array.isArray(history) ? history : [],
       profile,
       sessions,
     });

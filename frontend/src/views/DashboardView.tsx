@@ -227,7 +227,7 @@ export const DashboardView = ({
             <p className="text-slate-400 mb-6 max-w-sm text-sm">
               {profile?.currentProgram
                 ? "Your AI coach will guide you through your custom plan, track reps, and watch your form."
-                : "Activate your camera for a freestyle tracking session."}
+                : "You'll need a workout program first — generate one from your Profile or build one manually."}
             </p>
             <button
               onClick={onStartSession}

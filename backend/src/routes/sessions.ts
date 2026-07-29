@@ -105,6 +105,12 @@ sessionsRouter.post('/', async (req: AuthRequest, res: Response, next) => {
   try {
     const db = getDb();
     const session = req.body as WorkoutSession;
+
+    if (!session || typeof session !== 'object' || (session.exercises != null && !Array.isArray(session.exercises))) {
+      res.status(400).json({ error: 'Invalid session payload' });
+      return;
+    }
+
     const id = crypto.randomUUID();
 
     db.prepare(`

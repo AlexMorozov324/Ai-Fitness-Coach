@@ -123,7 +123,7 @@ let runtimePromise: Promise<PoseRuntime> | null = null;
 export async function getPoseRuntime(): Promise<PoseRuntime> {
   if (runtimePromise) return runtimePromise;
 
-  runtimePromise = (async () => {
+  const load = (async () => {
     const vision = await FilesetResolver.forVisionTasks(
       "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.32/wasm"
     );
@@ -140,7 +140,14 @@ export async function getPoseRuntime(): Promise<PoseRuntime> {
     return { landmarker };
   })();
 
-  return runtimePromise;
+  // Don't cache a rejected promise: if the model/wasm download fails (offline,
+  // CDN outage), the next call should retry instead of failing forever.
+  runtimePromise = load;
+  load.catch(() => {
+    if (runtimePromise === load) runtimePromise = null;
+  });
+
+  return load;
 }
 
 // --- Math Helpers ---

@@ -245,8 +245,43 @@ ${historyText || 'No sessions recorded yet.'}
     response_format: { type: 'json_object' },
   });
 
-  let text = response.choices[0]?.message?.content || '{}';
-  return JSON.parse(text) as WorkoutProgram;
+  const text = response.choices[0]?.message?.content || '{}';
+  let parsed: WorkoutProgram;
+  try {
+    parsed = JSON.parse(text) as WorkoutProgram;
+  } catch {
+    throw new Error('AI returned an invalid program (malformed JSON). Please try again.');
+  }
+
+  // Validate the model output before it reaches the camera pipeline: every main
+  // exercise must map to a pose analyzer, and sets/reps must be sane numbers.
+  const TRACKABLE = new Set(['Squat', 'PushUp', 'ShoulderPress', 'Lunge', 'BicepCurl', 'LateralRaise', 'TricepDip']);
+  if (!Array.isArray(parsed.exercises) || parsed.exercises.length === 0) {
+    throw new Error('AI returned a program with no exercises. Please try again.');
+  }
+  const validExercises = parsed.exercises.filter(
+    (e) =>
+      e && TRACKABLE.has(e.name) &&
+      Number.isFinite(e.sets) && e.sets >= 1 && e.sets <= 10 &&
+      Number.isFinite(e.reps) && e.reps >= 1 && e.reps <= 100,
+  );
+  if (validExercises.length === 0) {
+    throw new Error('AI returned a program with no camera-trackable exercises. Please try again.');
+  }
+
+  return {
+    workoutName: typeof parsed.workoutName === 'string' && parsed.workoutName.trim()
+      ? parsed.workoutName
+      : 'Custom Workout',
+    warmup: Array.isArray(parsed.warmup) ? parsed.warmup.filter((w) => typeof w === 'string') : [],
+    exercises: validExercises.map((e) => ({
+      name: e.name,
+      sets: Math.round(e.sets),
+      reps: Math.round(e.reps),
+      restSeconds: Number.isFinite(e.restSeconds) && e.restSeconds >= 0 ? Math.round(e.restSeconds) : 60,
+      coachNotes: typeof e.coachNotes === 'string' ? e.coachNotes : '',
+    })),
+  };
 }
 
 // ─── chat ─────────────────────────────────────────────────────────────────────
@@ -256,7 +291,7 @@ export async function chat(
   history: Array<{ role: string; text: string }>,
   profile?: UserProfile,
   sessions?: WorkoutSession[],
-  opts?: { ragContext?: string; userId?: number },
+  opts?: { userId?: number },
 ): Promise<{ reply: string; sources?: string[]; savedProgram?: WorkoutProgram }> {
   const ai = getAI();
   const systemInstruction = loadPrompt('chat_prompt.txt');
@@ -271,10 +306,6 @@ export async function chat(
       return `#${i + 1} Session on ${date}\n${exercisesList}`;
     })
     .join('\n\n');
-
-  const ragSection = opts?.ragContext
-    ? `\nRELEVANT EXERCISE KNOWLEDGE (from knowledge base — use this to answer form/technique questions):\n${opts.ragContext}\n`
-    : '';
 
   const context = `
 CURRENT USER PROFILE:
@@ -295,7 +326,7 @@ ${profile?.currentProgram ? JSON.stringify(profile.currentProgram, null, 2) : 'N
 WORKOUT HISTORY (most recent first):
 Total Past Sessions: ${(sessions || []).length}
 ${historyContext || '(No sessions yet)'}
-${ragSection}
+
 INSTRUCTION:
 - Read their profile, coach notes, and workout history carefully.
 - If they ask about their "last workout", refer to Session #1.

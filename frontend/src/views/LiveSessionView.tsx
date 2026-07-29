@@ -21,7 +21,7 @@ import {
 const DEBUG_POSE = import.meta.env.DEV;
 const dlog = (...args: unknown[]) => { if (DEBUG_POSE) console.log(...args); };
 
-type SessionState = "CHECKIN" | "LOADING" | "ANNOUNCING" | "WARMUP" | "WAITING_READY" | "EXERCISE_INTRO" | "IN_SET" | "RPE_INPUT" | "RESTING" | "COOLDOWN" | "FINISHED" | "DEBRIEFING";
+type SessionState = "CHECKIN" | "LOADING" | "NO_PROGRAM" | "CAMERA_ERROR" | "ANNOUNCING" | "WARMUP" | "WAITING_READY" | "EXERCISE_INTRO" | "IN_SET" | "RPE_INPUT" | "RESTING" | "COOLDOWN" | "FINISHED" | "DEBRIEFING";
 
 // Cooldown stretches keyed by exercise name
 const COOLDOWN_FOR_EXERCISE: Record<string, string[]> = {
@@ -49,7 +49,7 @@ const EXERCISE_REQUIRED_JOINTS: Record<string, Array<[number, string]>> = {
   PushUp:        [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
   ShoulderPress: [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
   BicepCurl:     [[13, "elbow"], [15, "wrist"]],
-  LateralRaise:  [[11, "shoulder"], [13, "elbow"]],
+  LateralRaise:  [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
   TricepDip:     [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
 };
 // Single visibility knob, imported from pose.ts. Applies BOTH to this upstream
@@ -105,7 +105,7 @@ export const LiveSessionView = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const requestRef = useRef<number>(0);
-  const secRestTime=10
+  const REST_BETWEEN_EXERCISES_SECONDS = 10;
   const streamRef = useRef<MediaStream | null>(null); // held so we can stop tracks on unmount
 
   // --- Check-in state ---
@@ -114,6 +114,10 @@ export const LiveSessionView = ({
 
   // --- Debrief state ---
   const [debriefResult, setDebriefResult] = useState<SessionSaveResult | null>(null);
+  const [saveError, setSaveError] = useState(false);
+
+  // --- Camera error state (denied / missing / stream lost / model failed) ---
+  const [cameraErrorMsg, setCameraErrorMsg] = useState("");
 
   // --- UI State (drives re-renders) ---
   const [sessionState, setSessionState] = useState<SessionState>("CHECKIN");
@@ -147,7 +151,7 @@ export const LiveSessionView = ({
   const sessionStartRef = useRef<number>(0);
   const setStartRef = useRef<number>(0);
   const isSavingRef = useRef(false);
-  const [isSaving, setIsSaving] = useState(false);;
+  const [isSaving, setIsSaving] = useState(false);
   const lastDetectionRef = useRef(0); // timestamp of last detection — for fps throttle
   const repTimestampsRef = useRef<number[]>([]); // wall-clock ms of each rep in current set
   const detectedErrorRef = useRef(""); // mirror of detectedError state for rAF loop
@@ -155,6 +159,9 @@ export const LiveSessionView = ({
   const lastOverlayUpdateRef = useRef(0); // last wall-clock ms we set live angle/phase state
   const lastPhaseRef = useRef<"up" | "down">("up"); // for phase-transition logging
   const pendingSpeakRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speakFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const unmountedRef = useRef(false); // blocks deferred speech callbacks from firing state transitions after unmount
+  const detectFailuresRef = useRef(0); // consecutive detectFrame crashes — bail to CAMERA_ERROR when excessive
 
   // Cooldown
   const [cooldownItems, setCooldownItems] = useState<string[]>([]);
@@ -186,16 +193,27 @@ export const LiveSessionView = ({
       clearTimeout(pendingSpeakRef.current);
       pendingSpeakRef.current = null;
     }
+    if (speakFallbackTimerRef.current !== null) {
+      clearTimeout(speakFallbackTimerRef.current);
+      speakFallbackTimerRef.current = null;
+    }
     const utter = new SpeechSynthesisUtterance(text);
     utter.rate = 1.0;
     utter.pitch = 1.0;
     if (onEnd) {
       let called = false;
-      const safeOnEnd = () => { if (!called) { called = true; onEnd(); } };
+      // Guard against firing after unmount or once saving has started — a late
+      // onEnd could otherwise restart the state machine (and the rAF loop) on a
+      // dead component.
+      const safeOnEnd = () => {
+        if (called || unmountedRef.current || isSavingRef.current) return;
+        called = true;
+        onEnd();
+      };
       utter.onend = safeOnEnd;
       // Chrome bug: onend sometimes never fires. 120ms/char ≈ 1.5× actual speech
       // time so this fires well after the utterance ends, never mid-speech.
-      setTimeout(safeOnEnd, Math.max(3000, text.length * 120));
+      speakFallbackTimerRef.current = setTimeout(safeOnEnd, Math.max(3000, text.length * 120));
     }
     // Chrome bug: speak() called too soon after cancel() or onend is silently
     // dropped — this affects both the post-onend case and cancelling active speech.
@@ -260,7 +278,7 @@ export const LiveSessionView = ({
         currentSetRef.current = 1;
         setCurrentSet(1);
         const nextEx = prog.exercises[currentExIndexRef.current];
-        setRestTimeLeft(secRestTime);
+        setRestTimeLeft(REST_BETWEEN_EXERCISES_SECONDS);
         speak(`Next: ${nextEx.name}.`);
         setSessionStateSync("RESTING");
       }
@@ -296,23 +314,42 @@ export const LiveSessionView = ({
     videoRef.current.srcObject = null;
   }
 
+  // Nothing was logged (e.g. exited before the first set finished) — don't
+  // pollute history/streaks with an empty session, just go back.
+  if (sessionLogsRef.current.length === 0) {
+    onGoToDashboard();
+    return;
+  }
+
   const totalDurationSeconds =
     sessionStartRef.current > 0
       ? Math.round((Date.now() - sessionStartRef.current) / 1000)
       : 0;
 
-  const result = await onEndSession({
-    id: crypto.randomUUID(),
-    userId,
-    date: new Date().toISOString(),
-    totalDurationSeconds,
-    exercises: sessionLogsRef.current,
-    programName: programRef.current?.workoutName,
-  });
-
-  setDebriefResult(result);
+  try {
+    const result = await onEndSession({
+      id: crypto.randomUUID(),
+      userId,
+      date: new Date().toISOString(),
+      totalDurationSeconds,
+      exercises: sessionLogsRef.current,
+      programName: programRef.current?.workoutName,
+    });
+    setDebriefResult(result);
+  } catch {
+    // Backend unreachable — still show the local summary so the workout isn't
+    // "lost" on screen, and be explicit that it wasn't saved.
+    setSaveError(true);
+    setDebriefResult({
+      id: "",
+      adjustments: [],
+      debrief:
+        "Your workout couldn't be saved to the server (connection problem). " +
+        "The summary above is from this device only — check that the backend is running and try again from the Dashboard.",
+    });
+  }
   setSessionStateSync("DEBRIEFING");
-}, [userId, onEndSession]);
+}, [userId, onEndSession, onGoToDashboard]);
 
   // --- 1. Init: camera + MediaPipe (fires once when LOADING state is entered after check-in) ---
   useEffect(() => {
@@ -320,31 +357,71 @@ export const LiveSessionView = ({
     let stale = false; // true if this effect run was cleaned up before init finished
 
     const init = async () => {
-      const p = await api.getProfile();
-      if (p?.currentProgram) {
-        programRef.current = p.currentProgram;
-        setProgram(p.currentProgram);
+      try {
+        const p = await api.getProfile();
+        if (p?.currentProgram?.exercises?.length) {
+          programRef.current = p.currentProgram;
+          setProgram(p.currentProgram);
+        } else {
+          // No program → nothing the camera can track. Be honest about it
+          // instead of opening a "free practice" session that counts nothing.
+          if (!stale) setSessionStateSync("NO_PROGRAM");
+          return;
+        }
+      } catch {
+        if (!stale) {
+          setCameraErrorMsg("Could not reach the server to load your program. Check that the backend is running.");
+          setSessionStateSync("CAMERA_ERROR");
+        }
+        return;
       }
+
+      if (!navigator.mediaDevices?.getUserMedia) {
+        if (!stale) {
+          setCameraErrorMsg("This browser doesn't support camera access. Use Chrome or Edge over http://localhost.");
+          setSessionStateSync("CAMERA_ERROR");
+        }
+        return;
+      }
+
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
         if (stale) { stream.getTracks().forEach(t => t.stop()); return; }
         streamRef.current = stream;
+        // If the camera dies mid-session (revoked permission, unplugged,
+        // grabbed by another app) surface it instead of silently freezing.
+        stream.getVideoTracks().forEach((track) => {
+          track.onended = () => {
+            if (unmountedRef.current || isSavingRef.current) return;
+            cancelAnimationFrame(requestRef.current);
+            speechSynthesis.cancel();
+            setCameraErrorMsg("The camera stream stopped. It may be in use by another app or its permission was revoked.");
+            setSessionStateSync("CAMERA_ERROR");
+          };
+        });
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
-          videoRef.current.play();
+          videoRef.current.play().catch(() => { /* autoplay block is unlikely with muted+playsInline */ });
         }
         await getPoseRuntime();
         if (!stale) setSessionStateSync("ANNOUNCING");
-      } catch {
+      } catch (err) {
         if (!stale) {
-          speak("Camera access denied. Please allow camera access and refresh the page.");
-          setSessionStateSync("WAITING_READY");
+          const isPermission = err instanceof DOMException && (err.name === "NotAllowedError" || err.name === "SecurityError");
+          const isMissing = err instanceof DOMException && (err.name === "NotFoundError" || err.name === "OverconstrainedError");
+          setCameraErrorMsg(
+            isPermission
+              ? "Camera access was denied. Allow camera access for this site in your browser, then try again."
+              : isMissing
+                ? "No camera was found on this device. Connect a webcam and try again."
+                : "The camera or the pose-detection model couldn't be started. Check your camera and internet connection, then try again.",
+          );
+          setSessionStateSync("CAMERA_ERROR");
         }
       }
     };
 
     init();
-  dlog("[POSE DEBUG] SESSION STATE:", sessionState);
     return () => { stale = true; };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionState]);
@@ -352,11 +429,12 @@ export const LiveSessionView = ({
   // Cleanup camera + animation on unmount only
   useEffect(() => {
     return () => {
+      unmountedRef.current = true;
       cancelAnimationFrame(requestRef.current);
       speechSynthesis.cancel();
+      if (pendingSpeakRef.current !== null) clearTimeout(pendingSpeakRef.current);
+      if (speakFallbackTimerRef.current !== null) clearTimeout(speakFallbackTimerRef.current);
       streamRef.current?.getTracks().forEach(t => t.stop());
-      dlog("[POSE DEBUG] SESSION STATE:", sessionState);
-
     };
   }, []);
 
@@ -449,13 +527,11 @@ useEffect(() => {
 
   useEffect(() => {
     if (sessionState !== "RESTING" || restTimeLeft > 0) return;
-    const nextEx = programRef.current?.exercises[currentExIndexRef.current];
     speak(
       `Go! Raise your hands to begin.`,
       () => setSessionStateSync("WAITING_READY")
     );
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  dlog("SESSION STATE:", sessionState);
   }, [restTimeLeft, sessionState]);
 
   // --- 4. Core detection loop (all reads via refs — zero stale closures) ---
@@ -465,16 +541,19 @@ const startDetectionLoop = () => {
       const state = sessionStateRef.current;
       dlog("[POSE DEBUG] FRAME STATE:", state, "time:", performance.now());
 
+      // States where the loop should stop entirely (terminal / error states).
+      if (state === "CAMERA_ERROR" || state === "NO_PROGRAM" || state === "FINISHED" || state === "DEBRIEFING") {
+        return;
+      }
+
       // states where we do not need live pose detection
       if (
-        state === "FINISHED" ||
         state === "LOADING" ||
         state === "ANNOUNCING" ||
         state === "WARMUP" ||
         state === "RESTING" ||
         state === "RPE_INPUT" ||
-        state === "COOLDOWN" ||
-        state === "DEBRIEFING"
+        state === "COOLDOWN"
       ) {
         dlog("[POSE DEBUG] skipping detection in state:", state);
         requestRef.current = requestAnimationFrame(detectFrame);
@@ -687,8 +766,20 @@ const startDetectionLoop = () => {
         detectedErrorRef.current = "";
         setDetectedError("");
       }
+      detectFailuresRef.current = 0;
     } catch (err) {
-      console.error("[POSE DEBUG] detectFrame crashed:", err);
+      console.error("[POSE] detectFrame failed:", err);
+      // ~45 consecutive failures ≈ 3 seconds of nothing but errors (model gone,
+      // GPU context lost...) — stop looping and show a recoverable error screen.
+      detectFailuresRef.current += 1;
+      if (detectFailuresRef.current > 45) {
+        detectFailuresRef.current = 0;
+        cancelAnimationFrame(requestRef.current);
+        speechSynthesis.cancel();
+        setCameraErrorMsg("Pose detection stopped working. Check your camera and internet connection, then try again.");
+        setSessionStateSync("CAMERA_ERROR");
+        return;
+      }
     }
 
     requestRef.current = requestAnimationFrame(detectFrame);
@@ -804,7 +895,8 @@ const startDetectionLoop = () => {
             </div>
           )}
         </div>
-        {sessionState !== "FINISHED" && sessionState !== "DEBRIEFING" && (
+        {sessionState !== "FINISHED" && sessionState !== "DEBRIEFING" &&
+          sessionState !== "CAMERA_ERROR" && sessionState !== "NO_PROGRAM" && (
           <button
             onClick={saveAndExit}
             className="bg-red-500/80 hover:bg-red-500 text-white px-4 py-2 rounded-xl font-bold backdrop-blur-md transition-all text-sm"
@@ -840,6 +932,52 @@ const startDetectionLoop = () => {
                 {livePhaseLabel}
               </div>
             )}
+          </div>
+        )}
+
+        {/* NO_PROGRAM — honest empty state instead of a session that can't track anything */}
+        {sessionState === "NO_PROGRAM" && (
+          <div className="absolute inset-0 bg-slate-900/97 flex flex-col items-center justify-center text-center p-8">
+            <span className="text-5xl mb-4">📋</span>
+            <h2 className="text-3xl font-bold text-white mb-2">No Active Program</h2>
+            <p className="text-slate-400 max-w-sm mb-8">
+              You need a workout program before starting a camera session, so the AI knows
+              which exercises to track. Generate one from your Profile, ask the AI Coach, or build one manually.
+            </p>
+            <button
+              onClick={onGoToDashboard}
+              className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-8 py-3 rounded-xl text-lg transition-all"
+            >
+              Back to Dashboard
+            </button>
+          </div>
+        )}
+
+        {/* CAMERA_ERROR — camera/model unavailable, recoverable */}
+        {sessionState === "CAMERA_ERROR" && (
+          <div className="absolute inset-0 bg-slate-900/97 flex flex-col items-center justify-center text-center p-8">
+            <span className="text-5xl mb-4">📷</span>
+            <h2 className="text-3xl font-bold text-white mb-2">Camera Unavailable</h2>
+            <p className="text-slate-400 max-w-sm mb-8">{cameraErrorMsg}</p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => {
+                  streamRef.current?.getTracks().forEach((t) => t.stop());
+                  streamRef.current = null;
+                  setCameraErrorMsg("");
+                  setSessionStateSync("LOADING");
+                }}
+                className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-8 py-3 rounded-xl text-lg transition-all"
+              >
+                Try Again
+              </button>
+              <button
+                onClick={onGoToDashboard}
+                className="bg-slate-700 hover:bg-slate-600 text-white font-bold px-8 py-3 rounded-xl text-lg transition-all"
+              >
+                Back to Dashboard
+              </button>
+            </div>
           </div>
         )}
 
@@ -1033,10 +1171,10 @@ const startDetectionLoop = () => {
         {/* DEBRIEFING — AI post-session feedback */}
         {sessionState === "DEBRIEFING" && debriefResult && (
           <div className="absolute inset-0 bg-slate-900/97 backdrop-blur-md flex flex-col items-center justify-center text-center p-6 overflow-y-auto">
-            <span className="text-5xl mb-3">🤖</span>
-            <h2 className="text-3xl font-bold text-white mb-5">Coach's Debrief</h2>
+            <span className="text-5xl mb-3">{saveError ? "⚠️" : "🤖"}</span>
+            <h2 className="text-3xl font-bold text-white mb-5">{saveError ? "Session Not Saved" : "Coach's Debrief"}</h2>
 
-            <div className="bg-slate-800 rounded-2xl p-5 w-full max-w-sm mb-5 text-left border border-slate-700">
+            <div className={`rounded-2xl p-5 w-full max-w-sm mb-5 text-left border ${saveError ? "bg-amber-900/30 border-amber-600/50" : "bg-slate-800 border-slate-700"}`}>
               <p className="text-slate-200 text-base leading-relaxed">{debriefResult.debrief}</p>
             </div>
 

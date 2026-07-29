@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { asyncHandler } from '../middleware/asyncHandler';
 import { getDb } from '../db/client';
 import OpenAI from 'openai';
 import { generateMealPlan } from '../services/aiService';
@@ -47,15 +48,24 @@ nutritionRouter.get('/history', (req: AuthRequest, res: Response) => {
 });
 
 // POST /api/nutrition  — log a meal (AI estimates macros from description if not provided)
-nutritionRouter.post('/', async (req: AuthRequest, res: Response) => {
+nutritionRouter.post('/', asyncHandler(async (req: AuthRequest, res: Response) => {
   const { mealDescription, calories, proteinG, carbsG, fatG, date } = req.body as {
-    mealDescription: string;
+    mealDescription?: string;
     calories?: number;
     proteinG?: number;
     carbsG?: number;
     fatG?: number;
     date?: string;
   };
+
+  if (typeof mealDescription !== 'string' || !mealDescription.trim()) {
+    res.status(400).json({ error: 'mealDescription is required' });
+    return;
+  }
+  if (mealDescription.length > 1000) {
+    res.status(400).json({ error: 'Meal description too long (max 1000 characters)' });
+    return;
+  }
 
   let cal = calories ?? null;
   let pro = proteinG ?? null;
@@ -93,10 +103,10 @@ nutritionRouter.post('/', async (req: AuthRequest, res: Response) => {
   `).run(req.user!.userId, day, mealDescription, cal, pro, carb, fat);
 
   res.json({ id: result.lastInsertRowid, calories: cal, protein_g: pro, carbs_g: carb, fat_g: fat });
-});
+}));
 
 // POST /api/nutrition/meal-plan  — generate a full-day meal plan with AI
-nutritionRouter.post('/meal-plan', async (req: AuthRequest, res: Response) => {
+nutritionRouter.post('/meal-plan', asyncHandler(async (req: AuthRequest, res: Response) => {
   const db = getDb();
   const userId = req.user!.userId;
 
@@ -129,7 +139,7 @@ nutritionRouter.post('/meal-plan', async (req: AuthRequest, res: Response) => {
   } catch (err) {
     res.status(500).json({ error: (err as Error).message });
   }
-});
+}));
 
 // DELETE /api/nutrition/:id
 nutritionRouter.delete('/:id', (req: AuthRequest, res: Response) => {

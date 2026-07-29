@@ -94,13 +94,28 @@ export async function invokeCoachAgent(args: InvokeArgs): Promise<InvokeResult> 
     new HumanMessage({ content: args.message }),
   ];
 
-  const result = (await agent.invoke(
-    { messages },
-    { recursionLimit: RECURSION_LIMIT },
-  )) as { messages: BaseMessage[] };
+  let reply: string;
+  try {
+    const result = (await agent.invoke(
+      { messages },
+      { recursionLimit: RECURSION_LIMIT },
+    )) as { messages: BaseMessage[] };
 
-  const final = result.messages[result.messages.length - 1];
-  const reply = extractText(final) || "I didn't get a response. Try again.";
+    const final = result.messages[result.messages.length - 1];
+    reply = extractText(final) || "I didn't get a response. Try again.";
+  } catch (err) {
+    // GraphRecursionError = the agent looped through too many tool calls
+    // without producing a final answer. Degrade gracefully instead of 500ing —
+    // any program a tool already staged is still returned and persisted.
+    if ((err as Error)?.name === 'GraphRecursionError') {
+      console.warn('[CoachAgent] recursion limit hit — returning partial reply');
+      reply =
+        "That took more steps than I'm allowed in one turn. I may have completed part of your request — " +
+        'ask me to check, or try a simpler question.';
+    } else {
+      throw err;
+    }
+  }
 
   return {
     reply,

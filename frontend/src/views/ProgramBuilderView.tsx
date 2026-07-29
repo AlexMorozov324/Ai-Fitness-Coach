@@ -2,7 +2,9 @@ import { useState } from "react";
 import { WorkoutProgram, UserProfile } from "../types";
 import { api } from "../lib/api";
 
-const AVAILABLE_EXERCISES = ["Squat", "PushUp", "ShoulderPress", "Lunge", "BicepCurl", "LateralRaise"] as const;
+// Must stay in sync with EXERCISE_ANALYZERS in LiveSessionView.tsx — these are
+// the only exercises the camera can track.
+const AVAILABLE_EXERCISES = ["Squat", "PushUp", "ShoulderPress", "Lunge", "BicepCurl", "LateralRaise", "TricepDip"] as const;
 
 interface Props {
   profile: UserProfile | undefined;

@@ -2,15 +2,7 @@ import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { getDb } from '../db/client';
 import { WorkoutSession } from '../types';
-
-const MUSCLE_GROUPS: Record<string, string[]> = {
-  Squat:         ['Quads', 'Glutes', 'Hamstrings'],
-  Lunge:         ['Quads', 'Glutes', 'Hamstrings'],
-  PushUp:        ['Chest', 'Triceps', 'Shoulders'],
-  ShoulderPress: ['Shoulders', 'Triceps'],
-  BicepCurl:     ['Biceps'],
-  LateralRaise:  ['Shoulders'],
-};
+import { MUSCLE_GROUPS } from '../services/muscleGroups';
 
 export const analyticsRouter = Router();
 analyticsRouter.use(authMiddleware);

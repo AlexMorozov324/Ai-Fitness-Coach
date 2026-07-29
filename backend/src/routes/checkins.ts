@@ -8,6 +8,14 @@ checkinsRouter.use(authMiddleware);
 checkinsRouter.post('/', (req: AuthRequest, res: Response) => {
   const db = getDb();
   const { sleepQuality, energyLevel, soreness, notes } = req.body;
+
+  const isRating = (v: unknown): v is number =>
+    typeof v === 'number' && Number.isInteger(v) && v >= 1 && v <= 5;
+  if (!isRating(sleepQuality) || !isRating(energyLevel) || !isRating(soreness)) {
+    res.status(400).json({ error: 'sleepQuality, energyLevel and soreness must be integers 1-5' });
+    return;
+  }
+
   const today = new Date().toISOString().slice(0, 10); // YYYY-MM-DD
 
   db.prepare(`
@@ -18,7 +26,8 @@ checkinsRouter.post('/', (req: AuthRequest, res: Response) => {
       energy_level   = excluded.energy_level,
       soreness_level = excluded.soreness_level,
       notes          = excluded.notes
-  `).run(req.user!.userId, today, sleepQuality, energyLevel, soreness, notes ?? null);
+  `).run(req.user!.userId, today, sleepQuality, energyLevel, soreness,
+    typeof notes === 'string' && notes.trim() ? notes.slice(0, 500) : null);
 
   res.json({ success: true });
 });

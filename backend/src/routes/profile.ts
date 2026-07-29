@@ -1,5 +1,6 @@
 import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { asyncHandler } from '../middleware/asyncHandler';
 import { getDb } from '../db/client';
 import { UserProfile } from '../types';
 import { calculateNutritionTargets } from '../services/aiService';
@@ -53,10 +54,15 @@ profileRouter.get('/', (req: AuthRequest, res: Response) => {
   res.json(profile);
 });
 
-profileRouter.put('/', async (req: AuthRequest, res: Response) => {
+profileRouter.put('/', asyncHandler(async (req: AuthRequest, res: Response) => {
   const db = getDb();
   const userId = req.user!.userId;
   const profile = req.body as UserProfile;
+
+  if (!profile || typeof profile !== 'object') {
+    res.status(400).json({ error: 'Invalid profile payload' });
+    return;
+  }
 
   db.prepare(`
     UPDATE profiles SET
@@ -102,4 +108,4 @@ profileRouter.put('/', async (req: AuthRequest, res: Response) => {
   }).catch((err) => console.error('[Profile] Nutrition target calc failed:', err.message));
 
   res.json({ success: true });
-});
+}));

@@ -71,14 +71,25 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
 
     try {
       const MAX_CHAT_TURNS = 12;
-      // Use DB history as context so Telegram messages are included
-      const dbHistory = await api.getChatHistory();
-      const history = (dbHistory as Message[]).slice(-MAX_CHAT_TURNS);
+      // Prefer DB history as context; fall back to the locally rendered
+      // messages if that call fails so one flaky request doesn't kill the send.
+      let history: Message[];
+      try {
+        const dbHistory = await api.getChatHistory();
+        history = (dbHistory as Message[]).slice(-MAX_CHAT_TURNS);
+      } catch {
+        history = messages.slice(-MAX_CHAT_TURNS);
+      }
 
       const { reply, savedProgram } = await api.chat(userMsg, history, userProfile, sessions);
       if (savedProgram) onProgramSaved(savedProgram);
-      // Reload from DB so Telegram messages and web messages are all in order
-      await reloadHistory();
+      // Reload from DB so Telegram messages and web messages are all in order.
+      // If the reload itself fails, still show the reply we already have.
+      try {
+        await reloadHistory();
+      } catch {
+        setMessages((prev) => [...prev, { role: "model", text: reply }]);
+      }
     } catch (error: unknown) {
       const msg = error instanceof Error ? error.message : "Unknown error";
       console.error(error);

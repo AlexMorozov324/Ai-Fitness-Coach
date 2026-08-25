@@ -35,6 +35,7 @@ export function replayRecording(
   let min = Infinity;
   let max = -Infinity;
   let lastFaultMsg = "";
+  let lastPhase: "up" | "down" | null = null;
 
   rec.frames.forEach((frame, i) => {
     let pose = expandFrame(frame);
@@ -62,7 +63,13 @@ export function replayRecording(
       lastReps = analysis.reps;
       min = Infinity;
       max = -Infinity;
+    } else if (lastPhase === "down" && analysis.phase === "up") {
+      // Phase went back to "up" without a rep being counted — a rejected or
+      // partial rep. Its angle range must not bleed into the next counted rep.
+      min = Infinity;
+      max = -Infinity;
     }
+    lastPhase = analysis.phase;
   });
 
   return { reps: state.reps, faults, repAngles };

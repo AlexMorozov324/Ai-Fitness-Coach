@@ -76,6 +76,7 @@ export type ExerciseState = {
   hitDepthThisRep: boolean;
   hitAdvisoryDepthThisRep: boolean;
   hitOverheadThisRep: boolean; // ShoulderPress discriminator: wrist passed above shoulder during this rep
+  peakSinceDepth: number;      // highest driver angle since the last time we were below depth — powers the near-miss lockout cue
   formBrokenThisRep: boolean;  // latched true if a posture fault occurs mid-rep — blocks the count
   formFaultMsg: string;        // reason for the rejection, spoken when the rep is thrown out
   formFaultFrames: number;     // consecutive frames the fault condition has held (debounce)
@@ -89,6 +90,7 @@ export function createExerciseState(): ExerciseState {
     hitDepthThisRep: false,
     hitAdvisoryDepthThisRep: false,
     hitOverheadThisRep: false,
+    peakSinceDepth: 0,
     formBrokenThisRep: false,
     formFaultMsg: "",
     formFaultFrames: 0,
@@ -113,6 +115,34 @@ function latchFormFault(state: ExerciseState, msg: string) {
 function confirmFormFault(state: ExerciseState, faulted: boolean): boolean {
   state.formFaultFrames = faulted ? state.formFaultFrames + 1 : 0;
   return state.formFaultFrames >= FORM_FAULT_DEBOUNCE_FRAMES;
+}
+
+// How far short of lockout still counts as "you nearly had it". A rep that peaks
+// inside this band gets a spoken cue; one that never got close was a partial, not a
+// failed lockout, and stays silent.
+const LOCKOUT_NEAR_MISS_DEGREES = 20;
+
+// Near-miss lockout advisory (extension exercises). The lifter came out of the bottom
+// but stopped short of the lockout gate, so the rep correctly did not count — and
+// before this, nothing told them why. Call once per frame with the driver angle.
+// Fires at the moment they sink back down below depth, so it reads as feedback on the
+// rep just missed rather than a nag mid-ascent. Returns "" when there is nothing to say.
+function lockoutAdvisory(
+  state: ExerciseState,
+  angle: number,
+  depthAngle: number,
+  lockoutAngle: number,
+  cue: string,
+): string {
+  if (angle >= depthAngle) {
+    if (angle > state.peakSinceDepth) state.peakSinceDepth = angle;
+    return "";
+  }
+  const nearMiss =
+    state.peakSinceDepth >= lockoutAngle - LOCKOUT_NEAR_MISS_DEGREES &&
+    state.peakSinceDepth < lockoutAngle;
+  state.peakSinceDepth = 0;
+  return nearMiss ? cue : "";
 }
 
 // --- MediaPipe Initialization ---
@@ -245,7 +275,10 @@ export function analyzeSquat(pose: NormalizedLandmark[], state: ExerciseState): 
 
   const kneeAngle = calculateAngle(hip, knee, ankle);
 
-  let feedback = "";
+  // Tell the lifter when an ascent stopped just short of lockout. The rep is
+  // correctly not counted; this is the missing half — saying why.
+  let feedback = lockoutAdvisory(state, kneeAngle, EXERCISE_CONFIG.Squat.depthAngle, EXERCISE_CONFIG.Squat.lockoutAngle,
+    "Stand all the way up to finish the rep!");
   let detectedError = "";
   let isGoodForm = true;
 
@@ -343,7 +376,10 @@ export function analyzePushUp(pose: NormalizedLandmark[], state: ExerciseState):
 
   const elbowAngle = calculateAngle(shoulder, elbow, wrist);
 
-  let feedback = "";
+  // Tell the lifter when an ascent stopped just short of lockout. The rep is
+  // correctly not counted; this is the missing half — saying why.
+  let feedback = lockoutAdvisory(state, elbowAngle, EXERCISE_CONFIG.PushUp.depthAngle, EXERCISE_CONFIG.PushUp.lockoutAngle,
+    "Straighten your arms at the top!");
   let detectedError = "";
   let isGoodForm = true;
 
@@ -439,7 +475,10 @@ export function analyzeShoulderPress(pose: NormalizedLandmark[], state: Exercise
     state.hitOverheadThisRep = true;
   }
 
-  let feedback = "";
+  // Tell the lifter when an ascent stopped just short of lockout. The rep is
+  // correctly not counted; this is the missing half — saying why.
+  let feedback = lockoutAdvisory(state, elbowAngle, EXERCISE_CONFIG.ShoulderPress.depthAngle, EXERCISE_CONFIG.ShoulderPress.lockoutAngle,
+    "Lock your elbows out overhead!");
   let detectedError = "";
   let isGoodForm = true;
 
@@ -515,7 +554,10 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
   const kneeAngle = calculateAngle(hip, knee, ankle);
   const torsoAngle = calculateAngle(shoulder, hip, knee);
 
-  let feedback = "";
+  // Tell the lifter when an ascent stopped just short of lockout. The rep is
+  // correctly not counted; this is the missing half — saying why.
+  let feedback = lockoutAdvisory(state, kneeAngle, EXERCISE_CONFIG.Lunge.depthAngle, EXERCISE_CONFIG.Lunge.lockoutAngle,
+    "Stand all the way up to finish the rep!");
   let detectedError = "";
   let isGoodForm = true;
 
@@ -760,7 +802,10 @@ export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseStat
 
   const elbowAngle = calculateAngle(shoulder, elbow, wrist);
 
-  let feedback = "";
+  // Tell the lifter when an ascent stopped just short of lockout. The rep is
+  // correctly not counted; this is the missing half — saying why.
+  let feedback = lockoutAdvisory(state, elbowAngle, EXERCISE_CONFIG.TricepDip.depthAngle, EXERCISE_CONFIG.TricepDip.lockoutAngle,
+    "Straighten your arms at the top!");
   let detectedError = "";
   let isGoodForm = true;
 

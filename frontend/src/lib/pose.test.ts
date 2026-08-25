@@ -513,6 +513,7 @@ describe('exercise config invariants', () => {
       hitDepthThisRep: false,
       hitAdvisoryDepthThisRep: false,
       hitOverheadThisRep: false,
+      peakSinceDepth: 0,
       formBrokenThisRep: false,
       formFaultMsg: '',
       formFaultFrames: 0,
@@ -561,5 +562,39 @@ describe('smoothLandmarks', () => {
   it('SMOOTHING_ALPHA is in (0, 1]', () => {
     expect(SMOOTHING_ALPHA).toBeGreaterThan(0);
     expect(SMOOTHING_ALPHA).toBeLessThanOrEqual(1);
+  });
+});
+
+describe('near-miss lockout advisory', () => {
+  // Drive a rep to the bottom, back up to `top`, then down again. Returns every
+  // distinct feedback string the analyzer produced.
+  function failedAscent(top: number): string[] {
+    const state = createExerciseState();
+    const said: string[] = [];
+    const hold = (angle: number) => {
+      for (let i = 0; i < 8; i++) {
+        const fb = analyzeSquat(squatPose(angle), state).feedback;
+        if (fb && said[said.length - 1] !== fb) said.push(fb);
+      }
+    };
+    hold(175);  // standing
+    hold(90);   // bottom
+    hold(top);  // ascent stops here
+    hold(90);   // sink back down — this is where the advisory fires
+    return said;
+  }
+
+  it('says something when the ascent stops just short of lockout', () => {
+    // Squat lockout is 165; 155 is inside the 20-degree near-miss band.
+    expect(failedAscent(155)).toContain('Stand all the way up to finish the rep!');
+  });
+
+  it('stays quiet when the rep actually locks out', () => {
+    expect(failedAscent(175)).not.toContain('Stand all the way up to finish the rep!');
+  });
+
+  it('stays quiet on a partial that never came close', () => {
+    // 120 is far below lockout - 20: a partial rep, not a failed lockout.
+    expect(failedAscent(120)).not.toContain('Stand all the way up to finish the rep!');
   });
 });

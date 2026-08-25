@@ -40,6 +40,10 @@ const DETECTION_INTERVAL_MS = 66;
 // delete this and the capture block with it.
 const AUTO_RECORD_SETS = true;
 
+// How long the final rep stays on screen (and audible) before the rest screen
+// replaces it. Long enough to read, short enough not to feel like a stall.
+const FINAL_REP_HOLD_MS = 800;
+
 // MediaPipe landmark indices for exercise-critical joints + their human names
 const EXERCISE_REQUIRED_JOINTS: Record<string, Array<[number, string]>> = {
   // Squat omits the knee on purpose: at the bottom of a forward lean the torso
@@ -136,6 +140,9 @@ export const LiveSessionView = ({
   const currentExIndexRef = useRef(0);
   const currentSetRef = useRef(1);
   const currentRepsRef = useRef(0);
+  // Latched between the target-hitting rep and the deferred handleSetComplete, so
+  // extra reps in that window can't double-log the set.
+  const setCompletePendingRef = useRef(false);
   const lastFeedbackRef = useRef("");
   const sessionLogsRef = useRef<ExerciseLog[]>([]);
   const currentSetErrorsRef = useRef<string[]>([]);
@@ -566,6 +573,7 @@ useEffect(() => {
     repTimestampsRef.current = [];
     currentRepsRef.current = 0;
     setCurrentReps(0);
+    setCompletePendingRef.current = false;
     setDetectedError("");
     setSessionStateSync("IN_SET");
   }, 2500);
@@ -756,14 +764,24 @@ const startDetectionLoop = () => {
               setLivePhaseLabel(labels ? labels[analysis.phase] : analysis.phase);
             }
 
-            if (analysis.reps > currentRepsRef.current) {
+            if (analysis.reps > currentRepsRef.current && !setCompletePendingRef.current) {
               currentRepsRef.current = analysis.reps;
               setCurrentReps(analysis.reps);
               repTimestampsRef.current.push(Date.now());
 
               if (analysis.reps >= target) {
                 dlog("[POSE DEBUG] set complete");
-                handleSetComplete();
+                // Defer the state change by one beat so React actually paints the
+                // final rep and the user hears it. Calling handleSetComplete() in
+                // the same synchronous block batches the transition into the same
+                // commit, so the counter jumps from target-1 straight to the rest
+                // screen and the last rep looks like it was never counted.
+                setCompletePendingRef.current = true;
+                speak(String(analysis.reps));
+                window.setTimeout(() => {
+                  if (unmountedRef.current || isSavingRef.current) return;
+                  handleSetComplete();
+                }, FINAL_REP_HOLD_MS);
               } else {
                 const remaining = target - analysis.reps;
                 let cue: string;

@@ -7,8 +7,11 @@ import {
   analyzeBicepCurl,
   analyzeLateralRaise,
   analyzeTricepDip,
+  analyzeLunge,
   createExerciseState,
   EXERCISE_CONFIG,
+  smoothLandmarks,
+  SMOOTHING_ALPHA,
   type ExerciseState,
 } from './pose';
 
@@ -160,6 +163,36 @@ function dipPose(elbowAngle: number, opts: { wristAboveShoulder?: boolean } = {}
   setPair(pose, 13, 14, elbow.x, elbow.y);
   setPair(pose, 15, 16, wrist.x, wrist.y);
   setPair(pose, 23, 24, hip.x, hip.y);
+  return pose;
+}
+
+/**
+ * Side-view lunge at a given knee angle (180 = standing tall). Shin stays
+ * vertical; the hip rises as the knee straightens — same construction as the
+ * squat. `lean` pitches the shoulder ahead of the hip so the shoulder→hip→knee
+ * torso angle drops below the lean gate (55°) and trips the form fault, while
+ * still passing the coarse "torso upright" gate.
+ */
+function lungePose(kneeAngle: number, opts: { lean?: boolean; kneeVisibility?: number } = {}): NormalizedLandmark[] {
+  const pose = basePose();
+  const knee = { x: 0.5, y: 0.75 };
+  const ankle = { x: 0.5, y: 0.95 };
+  const phi = ((180 - kneeAngle) * Math.PI) / 180;
+  const hip = { x: knee.x - 0.2 * Math.sin(phi), y: knee.y - 0.2 * Math.cos(phi) };
+  const shoulder = opts.lean
+    ? { x: hip.x + 0.22, y: hip.y - 0.08 } // pitched forward past the lean gate
+    : { x: hip.x, y: hip.y - 0.25 };        // stacked over the hip — upright
+
+  setPair(pose, 11, 12, shoulder.x, shoulder.y);
+  setPair(pose, 23, 24, hip.x, hip.y);
+  setPair(pose, 25, 26, knee.x, knee.y);
+  setPair(pose, 27, 28, ankle.x, ankle.y);
+  if (opts.kneeVisibility !== undefined) {
+    pose[25] = lm(knee.x, knee.y, opts.kneeVisibility);
+    pose[26] = lm(knee.x + 0.02, knee.y, opts.kneeVisibility - 0.05);
+  }
+  // Wrists parked low so nothing resembles a hands-up gesture.
+  setPair(pose, 15, 16, shoulder.x, shoulder.y + 0.3);
   return pose;
 }
 
@@ -398,6 +431,66 @@ describe('analyzeTricepDip', () => {
   });
 });
 
+// ─── Lunge ─────────────────────────────────────────────────────────────────────
+
+describe('analyzeLunge', () => {
+  it('counts one rep for a full down-up cycle and does not double-count', () => {
+    const state = createExerciseState();
+    feed(analyzeLunge, state, lungePose(170), 3);          // standing tall
+    feed(analyzeLunge, state, lungePose(115), 4);          // deep lunge (< depth 130°)
+    feed(analyzeLunge, state, lungePose(170), 4);          // back up → rep counts
+    const out = feed(analyzeLunge, state, lungePose(170), 10);
+
+    expect(out.reps).toBe(1);
+    expect(out.phase).toBe('up');
+  });
+
+  it('counts three consecutive reps', () => {
+    const state = createExerciseState();
+    for (let i = 0; i < 3; i++) {
+      feed(analyzeLunge, state, lungePose(115), 4);
+      feed(analyzeLunge, state, lungePose(170), 4);
+    }
+    expect(state.reps).toBe(3);
+  });
+
+  it('does not count a shallow lunge that never reaches depth', () => {
+    const state = createExerciseState();
+    feed(analyzeLunge, state, lungePose(170), 3);
+    feed(analyzeLunge, state, lungePose(140), 4);          // between depth 130° and lockout 155°
+    const out = feed(analyzeLunge, state, lungePose(170), 4);
+
+    expect(out.reps).toBe(0);
+  });
+
+  it('rejects a rep when the torso leans forward, then counts the next clean rep', () => {
+    const state = createExerciseState();
+    feed(analyzeLunge, state, lungePose(170), 3);          // standing
+    feed(analyzeLunge, state, lungePose(115), 3);          // enter depth cleanly
+    feed(analyzeLunge, state, lungePose(115, { lean: true }), 3); // lean → latch fault
+    const standUp = feedAll(analyzeLunge, state, lungePose(170), 4); // rep rejected here
+
+    expect(state.reps).toBe(0);
+    expect(
+      standUp.some(o => /didn't count/i.test(o.feedback) || /didn't count/i.test(o.detectedError)),
+    ).toBe(true);
+
+    // The fault latch must reset — the next clean rep counts.
+    feed(analyzeLunge, state, lungePose(115), 4);
+    feed(analyzeLunge, state, lungePose(170), 4);
+    expect(state.reps).toBe(1);
+  });
+
+  it('pauses without errors when key joints are not visible', () => {
+    const state = createExerciseState();
+    const out = analyzeLunge(lungePose(115, { kneeVisibility: 0.1 }), state);
+
+    expect(out.reps).toBe(0);
+    expect(out.phase).toBe('up');
+    expect(out.driverAngle).toBe(0);
+  });
+});
+
 // ─── Shared invariants ───────────────────────────────────────────────────────
 
 describe('exercise config invariants', () => {
@@ -425,5 +518,48 @@ describe('exercise config invariants', () => {
       formFaultFrames: 0,
       phaseStableFrames: 0,
     });
+  });
+});
+
+describe('smoothLandmarks', () => {
+  it('blends x/y toward the new frame by alpha', () => {
+    const prev = [lm(0, 0), lm(1, 1)];
+    const next = [lm(1, 1), lm(0, 0)];
+    const out = smoothLandmarks(prev, next, 0.25);
+    expect(out[0].x).toBeCloseTo(0.25);
+    expect(out[0].y).toBeCloseTo(0.25);
+    expect(out[1].x).toBeCloseTo(0.75);
+    expect(out[1].y).toBeCloseTo(0.75);
+  });
+
+  it('is a no-op at alpha = 1', () => {
+    const prev = [lm(0, 0)];
+    const next = [lm(1, 1)];
+    const out = smoothLandmarks(prev, next, 1);
+    expect(out[0].x).toBeCloseTo(1);
+    expect(out[0].y).toBeCloseTo(1);
+  });
+
+  it('returns the new frame unchanged when there is no previous frame', () => {
+    const next = [lm(0.3, 0.7)];
+    const out = smoothLandmarks(null, next, 0.5);
+    expect(out[0].x).toBeCloseTo(0.3);
+    expect(out[0].y).toBeCloseTo(0.7);
+  });
+
+  it('returns the new frame unchanged when frame lengths differ', () => {
+    const out = smoothLandmarks([lm(0, 0)], [lm(1, 1), lm(1, 1)], 0.5);
+    expect(out).toHaveLength(2);
+    expect(out[0].x).toBeCloseTo(1);
+  });
+
+  it('takes visibility from the new frame, not the blend', () => {
+    const out = smoothLandmarks([lm(0, 0, 0.1)], [lm(1, 1, 0.9)], 0.5);
+    expect(out[0].visibility).toBeCloseTo(0.9);
+  });
+
+  it('SMOOTHING_ALPHA is in (0, 1]', () => {
+    expect(SMOOTHING_ALPHA).toBeGreaterThan(0);
+    expect(SMOOTHING_ALPHA).toBeLessThanOrEqual(1);
   });
 });

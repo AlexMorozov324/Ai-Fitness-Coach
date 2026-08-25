@@ -179,6 +179,34 @@ function isTorsoHorizontal(shoulder: NormalizedLandmark, hip: NormalizedLandmark
   return torsoAngleDeg(shoulder, hip) <= 45;
 }
 
+// Exponential moving average over landmark positions, applied before ANY analyzer
+// runs. `alpha` is the weight of the new frame: 1 = no smoothing, smaller = smoother
+// but laggier. MediaPipe lite carries roughly ±5° of angular noise on dynamic motion,
+// which is what forces the wide hysteresis band and the phase debounce; damping it
+// lets both tighten.
+//
+// MUST be called identically from LiveSessionView and from the replay harness —
+// if the two paths differ, recorded fixtures stop describing live behaviour.
+//
+// ponytail: plain EMA, uniform lag at every speed. If the lag is perceptible at the
+// top of a fast rep, upgrade to a One-Euro filter (speed-adaptive alpha).
+export function smoothLandmarks(
+  prev: NormalizedLandmark[] | null,
+  next: NormalizedLandmark[],
+  alpha: number,
+): NormalizedLandmark[] {
+  if (!prev || prev.length !== next.length) return next;
+  return next.map((n, i) => ({
+    ...n,
+    x: prev[i].x + (n.x - prev[i].x) * alpha,
+    y: prev[i].y + (n.y - prev[i].y) * alpha,
+  }));
+}
+
+// Starting value only — replaced by the sweep result in Task 6 of the pose
+// calibration plan. Do not tune by feel.
+export const SMOOTHING_ALPHA = 0.6;
+
 // --- 1. SQUAT LOGIC ---
 export function analyzeSquat(pose: NormalizedLandmark[], state: ExerciseState): ExerciseAnalysis {
   const cfg = EXERCISE_CONFIG.Squat;

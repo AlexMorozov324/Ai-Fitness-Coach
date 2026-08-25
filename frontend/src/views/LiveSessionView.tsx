@@ -35,6 +35,11 @@ const COOLDOWN_FOR_EXERCISE: Record<string, string[]> = {
 // Throttle detection to ~15fps — enough for rep counting, saves CPU
 const DETECTION_INTERVAL_MS = 66;
 
+// Auto-download a landmark fixture for every set (dev builds only). On while the
+// 7 exercises are being calibrated; flip to false once thresholds are locked, or
+// delete this and the capture block with it.
+const AUTO_RECORD_SETS = true;
+
 // MediaPipe landmark indices for exercise-critical joints + their human names
 const EXERCISE_REQUIRED_JOINTS: Record<string, Array<[number, string]>> = {
   // Squat omits the knee on purpose: at the bottom of a forward lean the torso
@@ -150,7 +155,8 @@ export const LiveSessionView = ({
   const unmountedRef = useRef(false); // blocks deferred speech callbacks from firing state transitions after unmount
   const detectFailuresRef = useRef(0); // consecutive detectFrame crashes — bail to CAMERA_ERROR when excessive
   const smoothedRef = useRef<NormalizedLandmark[] | null>(null); // previous smoothed frame for the EMA
-  const recordingRef = useRef<PoseRecording | null>(null);       // non-null while __poseRec is capturing
+  const recordingRef = useRef<PoseRecording | null>(null);       // non-null while capturing
+  const recLabelRef = useRef("");                                // filename suffix for the current capture
 
   // Cooldown
   const [cooldownItems, setCooldownItems] = useState<string[]>([]);
@@ -216,36 +222,59 @@ export const LiveSessionView = ({
     lastFeedbackRef.current = text;
   }, []);
 
-  // Dev-only capture hook, driven from the browser console:
-  //   __poseRec.start("Squat")  → begins buffering raw landmark frames
-  //   __poseRec.stop()          → downloads the JSON fixture
-  // Deliberately not a UI control: it is used a handful of times during threshold
-  // calibration and never by a real user.
+  // --- Dev-only pose capture (threshold calibration) -------------------------
+  // Records the raw landmark stream of a set to a JSON fixture, replayed offline by
+  // frontend/scripts/replay.ts. Two ways in: automatically around every set (below),
+  // or by hand from the console via __poseRec.start("Squat") / .stop().
+  // Never ships — the whole block is behind import.meta.env.DEV.
+
+  const startRec = useCallback((exercise: string, label: string) => {
+    recordingRef.current = { exercise, recordedAt: new Date().toISOString(), frames: [] };
+    recLabelRef.current = label;
+    console.log(`[poseRec] ▶ recording ${exercise}${label ? ` ${label}` : ""}`);
+  }, []);
+
+  const stopRec = useCallback(() => {
+    const rec = recordingRef.current;
+    recordingRef.current = null;
+    if (!rec || rec.frames.length === 0) {
+      console.warn("[poseRec] nothing recorded");
+      return;
+    }
+    // Filename carries the set label so 8 downloads don't become an unsortable pile.
+    // The `exercise` FIELD stays the exact analyzer name — replay.ts validates it.
+    const label = recLabelRef.current ? `-${recLabelRef.current}` : "";
+    const name = `${rec.exercise.toLowerCase()}${label}.json`;
+    const url = URL.createObjectURL(
+      new Blob([JSON.stringify(rec)], { type: "application/json" }),
+    );
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    URL.revokeObjectURL(url);
+    console.log(`[poseRec] ■ wrote ${name} — ${rec.frames.length} frames`);
+  }, []);
+
+  // Auto-record: capture starts when a set starts and downloads when it ends. The
+  // cleanup fires on any transition out of IN_SET (rest, next exercise, finish,
+  // unmount), so there is no path where a set is recorded but never written.
+  useEffect(() => {
+    if (!import.meta.env.DEV || !AUTO_RECORD_SETS) return;
+    if (sessionState !== "IN_SET") return;
+    const exercise = programRef.current?.exercises[currentExIndexRef.current]?.name;
+    if (!exercise) return;
+    startRec(exercise, `set${currentSetRef.current}`);
+    return () => stopRec();
+  }, [sessionState, startRec, stopRec]);
+
+  // Manual console escape hatch — for re-recording one bad take without
+  // restarting the whole session.
   useEffect(() => {
     if (!import.meta.env.DEV) return;
     const hook = {
-      start(exercise = "Unknown") {
-        recordingRef.current = { exercise, recordedAt: new Date().toISOString(), frames: [] };
-        console.log(`[poseRec] recording ${exercise} — call __poseRec.stop() when done`);
-      },
-      stop() {
-        const rec = recordingRef.current;
-        recordingRef.current = null;
-        if (!rec || rec.frames.length === 0) {
-          console.warn("[poseRec] nothing recorded");
-          return;
-        }
-        const name = `${rec.exercise.toLowerCase()}-${Date.now()}.json`;
-        const url = URL.createObjectURL(
-          new Blob([JSON.stringify(rec)], { type: "application/json" }),
-        );
-        const a = document.createElement("a");
-        a.href = url;
-        a.download = name;
-        a.click();
-        URL.revokeObjectURL(url);
-        console.log(`[poseRec] wrote ${name} — ${rec.frames.length} frames`);
-      },
+      start: (exercise = "Unknown", label = "manual") => startRec(exercise, label),
+      stop: stopRec,
     };
     // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dev-only console hook
     (window as any).__poseRec = hook;
@@ -253,7 +282,7 @@ export const LiveSessionView = ({
       // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dev-only console hook
       delete (window as any).__poseRec;
     };
-  }, []);
+  }, [startRec, stopRec]);
 
   // --- Session elapsed timer ---
   useEffect(() => {

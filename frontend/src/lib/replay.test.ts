@@ -28,15 +28,19 @@ function squatPose(kneeAngle: number): NormalizedLandmark[] {
   return pose;
 }
 
-/** N clean squat reps: stand → bottom → stand, 4 frames held at each end. */
+/** N clean squat reps: stand → bottom → stand, 8 frames held at each end. */
 function syntheticSquats(n: number): PoseRecording {
   const frames = [];
   let t = 0;
   for (let i = 0; i < n; i++) {
-    for (const angle of [175, 175, 175, 175, 90, 90, 90, 90]) {
+    for (const angle of [175, 175, 175, 175, 175, 175, 175, 175, 90, 90, 90, 90, 90, 90, 90, 90]) {
       frames.push(trimFrame((t += 66), squatPose(angle)));
     }
   }
+  frames.push(trimFrame((t += 66), squatPose(175)));
+  frames.push(trimFrame((t += 66), squatPose(175)));
+  frames.push(trimFrame((t += 66), squatPose(175)));
+  frames.push(trimFrame((t += 66), squatPose(175)));
   frames.push(trimFrame((t += 66), squatPose(175)));
   frames.push(trimFrame((t += 66), squatPose(175)));
   frames.push(trimFrame((t += 66), squatPose(175)));

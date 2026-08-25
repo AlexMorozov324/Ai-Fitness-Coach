@@ -30,6 +30,8 @@ const FORM_FAULT_DEBOUNCE_FRAMES = 2;
 // `advisoryDepthAngle` (extension only, optional): a STRICTER depth gate used purely
 // for coaching feedback. If a rep counts but never crossed advisoryDepthAngle, we
 // surface "Go deeper" without blocking the count. Two-tier: count loose, coach strict.
+// NOT `as const`: the replay sweep (frontend/scripts/replay.ts) temporarily mutates
+// these while grid-searching. Nothing in app code should ever write to them.
 export const EXERCISE_CONFIG = {
   Squat:         { depthAngle: 140, lockoutAngle: 165, advisoryDepthAngle: 100 },
   PushUp:        { depthAngle: 120, lockoutAngle: 160, advisoryDepthAngle: 100 },
@@ -38,7 +40,7 @@ export const EXERCISE_CONFIG = {
   BicepCurl:     { peakAngle: 60,   restAngle: 150 },
   LateralRaise:  { peakAngle: 75,   restAngle: 30 },
   TricepDip:     { depthAngle: 100, lockoutAngle: 150 },
-} as const;
+};
 
 // Squat is judged in profile (side view). shoulderWidth / torsoLength below this
 // ratio ⇒ the user is sideways to the camera; above ⇒ facing it (counting paused).

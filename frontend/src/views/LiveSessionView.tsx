@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
+import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import { ExerciseLog, WorkoutSession, WorkoutProgram, DailyCheckin, SessionSaveResult } from "../types";
 import { api } from "../lib/api";
 import {
@@ -13,7 +14,10 @@ import {
   getPoseRuntime,
   drawPose,
   MIN_LANDMARK_VISIBILITY,
+  smoothLandmarks,
+  SMOOTHING_ALPHA,
 } from "../lib/pose";
+import { trimFrame, type PoseRecording } from "../lib/poseRecording";
 
 // Gate the firehose of [POSE DEBUG] logs to dev only. Production builds at 15 Hz
 // were paying real CPU + heap pressure for these. Phase-transition logs stay
@@ -162,6 +166,8 @@ export const LiveSessionView = ({
   const speakFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const unmountedRef = useRef(false); // blocks deferred speech callbacks from firing state transitions after unmount
   const detectFailuresRef = useRef(0); // consecutive detectFrame crashes — bail to CAMERA_ERROR when excessive
+  const smoothedRef = useRef<NormalizedLandmark[] | null>(null); // previous smoothed frame for the EMA
+  const recordingRef = useRef<PoseRecording | null>(null);       // non-null while __poseRec is capturing
 
   // Cooldown
   const [cooldownItems, setCooldownItems] = useState<string[]>([]);
@@ -225,6 +231,45 @@ export const LiveSessionView = ({
     }, 200);
     setFeedback(text);
     lastFeedbackRef.current = text;
+  }, []);
+
+  // Dev-only capture hook, driven from the browser console:
+  //   __poseRec.start("Squat")  → begins buffering raw landmark frames
+  //   __poseRec.stop()          → downloads the JSON fixture
+  // Deliberately not a UI control: it is used a handful of times during threshold
+  // calibration and never by a real user.
+  useEffect(() => {
+    if (!import.meta.env.DEV) return;
+    const hook = {
+      start(exercise = "Unknown") {
+        recordingRef.current = { exercise, recordedAt: new Date().toISOString(), frames: [] };
+        console.log(`[poseRec] recording ${exercise} — call __poseRec.stop() when done`);
+      },
+      stop() {
+        const rec = recordingRef.current;
+        recordingRef.current = null;
+        if (!rec || rec.frames.length === 0) {
+          console.warn("[poseRec] nothing recorded");
+          return;
+        }
+        const name = `${rec.exercise.toLowerCase()}-${Date.now()}.json`;
+        const url = URL.createObjectURL(
+          new Blob([JSON.stringify(rec)], { type: "application/json" }),
+        );
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        a.click();
+        URL.revokeObjectURL(url);
+        console.log(`[poseRec] wrote ${name} — ${rec.frames.length} frames`);
+      },
+    };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dev-only console hook
+    (window as any).__poseRec = hook;
+    return () => {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any -- dev-only console hook
+      delete (window as any).__poseRec;
+    };
   }, []);
 
   // --- Session elapsed timer ---
@@ -601,7 +646,14 @@ const startDetectionLoop = () => {
 
       if (results.landmarks?.length) {
         setBodyDetected(true);
-        const pose = results.landmarks[0];
+        // Smooth BEFORE anything reads the landmarks — drawing, gates and analyzers
+        // must all see the same frame the replay harness will see.
+        const pose = smoothLandmarks(smoothedRef.current, results.landmarks[0], SMOOTHING_ALPHA);
+        smoothedRef.current = pose;
+
+        if (recordingRef.current) {
+          recordingRef.current.frames.push(trimFrame(now, pose));
+        }
 
         dlog("[POSE DEBUG] nose:", pose[0]?.x, pose[0]?.y);
 
@@ -743,6 +795,7 @@ const startDetectionLoop = () => {
           }
         }
       } else {
+        smoothedRef.current = null; // don't blend across a tracking gap
         dlog("[POSE DEBUG] no landmarks");
 
         const canvas = canvasRef.current;

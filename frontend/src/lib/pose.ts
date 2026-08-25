@@ -804,6 +804,21 @@ export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseStat
   return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: elbowAngle };
 }
 
+// Exercise → analyzer function lookup (no silent fallback). Lives here rather than
+// in the view so node-side tooling (the replay harness) can import it without React.
+export const EXERCISE_ANALYZERS: Record<
+  string,
+  (pose: NormalizedLandmark[], state: ExerciseState) => ExerciseAnalysis
+> = {
+  Squat: analyzeSquat,
+  PushUp: analyzePushUp,
+  ShoulderPress: analyzeShoulderPress,
+  Lunge: analyzeLunge,
+  BicepCurl: analyzeBicepCurl,
+  LateralRaise: analyzeLateralRaise,
+  TricepDip: analyzeTricepDip,
+};
+
 // ─── Skeleton overlay ────────────────────────────────────────────────────────
 
 const SKELETON_CONNECTIONS: [number, number][] = [

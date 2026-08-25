@@ -3,13 +3,7 @@ import type { NormalizedLandmark } from "@mediapipe/tasks-vision";
 import { ExerciseLog, WorkoutSession, WorkoutProgram, DailyCheckin, SessionSaveResult } from "../types";
 import { api } from "../lib/api";
 import {
-  analyzeSquat,
-  analyzePushUp,
-  analyzeShoulderPress,
-  analyzeLunge,
-  analyzeBicepCurl,
-  analyzeLateralRaise,
-  analyzeTricepDip,
+  EXERCISE_ANALYZERS,
   createExerciseState,
   getPoseRuntime,
   drawPose,
@@ -84,17 +78,6 @@ const EXERCISE_SETUP: Record<string, { emoji: string; tips: string[] }> = {
   BicepCurl:     { emoji: "💪", tips: ["Face the camera", "Arms extended at your sides", "Full arms visible from shoulder to wrist"] },
   LateralRaise:  { emoji: "🙌", tips: ["Face the camera", "Arms at your sides to start", "Full width — both elbows visible"] },
   TricepDip:     { emoji: "🪑", tips: ["Camera to your SIDE", "Sit at the edge of a sturdy chair or bench", "Hands on the edge, fingers pointing forward", "Shoulder, elbow & wrist must be in frame"] },
-};
-
-// Exercise → analyzer function lookup (no silent fallback)
-const EXERCISE_ANALYZERS: Record<string, typeof analyzeSquat> = {
-  Squat: analyzeSquat,
-  PushUp: analyzePushUp,
-  ShoulderPress: analyzeShoulderPress,
-  Lunge: analyzeLunge,
-  BicepCurl: analyzeBicepCurl,
-  LateralRaise: analyzeLateralRaise,
-  TricepDip: analyzeTricepDip,
 };
 
 export const LiveSessionView = ({

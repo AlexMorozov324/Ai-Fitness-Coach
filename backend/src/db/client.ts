@@ -22,10 +22,24 @@ export function getDb(): Database.Database {
   return db;
 }
 
+// schema.sql is CREATE TABLE IF NOT EXISTS only, so columns added to an
+// existing table never reach a database that was created before the change.
+// Each migration here must be idempotent — it runs on every boot.
+function runMigrations(database: Database.Database): void {
+  const columns = database.prepare('PRAGMA table_info(body_weight_logs)').all() as Array<{
+    name: string;
+  }>;
+  if (!columns.some((c) => c.name === 'source')) {
+    database.exec("ALTER TABLE body_weight_logs ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'");
+    console.log('[Migration] Added body_weight_logs.source');
+  }
+}
+
 export function initDb(): void {
   const database = getDb();
   const schema = fs.readFileSync(SCHEMA_PATH, 'utf-8');
   database.exec(schema);
+  runMigrations(database);
   console.log('Database initialized at', resolveDbPath());
 }
 

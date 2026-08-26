@@ -2,16 +2,23 @@ import { Router } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import { getDb } from '../db/client';
+import {
+  createUserWithOnboarding,
+  isValidWeightKg,
+  normalizeIsoDate,
+} from '../services/userOnboarding';
 
 export const authRouter = Router();
 
 const jwtSecret = () => process.env.JWT_SECRET || 'dev-secret';
 
 authRouter.post('/register', (req, res) => {
-  const { username, password, displayName } = req.body as {
+  const { username, password, displayName, onboardingWeightKg, onboardingDate } = req.body as {
     username?: string;
     password?: string;
     displayName?: string;
+    onboardingWeightKg?: unknown;
+    onboardingDate?: unknown;
   };
 
   if (!username?.trim() || !password?.trim()) {
@@ -26,6 +33,16 @@ authRouter.post('/register', (req, res) => {
     res.status(400).json({ error: 'Password must be at least 4 characters' });
     return;
   }
+  if (onboardingWeightKg !== undefined && !isValidWeightKg(onboardingWeightKg)) {
+    res.status(400).json({ error: 'onboardingWeightKg must be a number between 0 and 500' });
+    return;
+  }
+  if (onboardingDate !== undefined) {
+    if (typeof onboardingDate !== 'string' || !normalizeIsoDate(onboardingDate)) {
+      res.status(400).json({ error: 'onboardingDate must be an ISO 8601 date' });
+      return;
+    }
+  }
 
   const db = getDb();
   const existing = db.prepare('SELECT id FROM users WHERE username = ?').get(username.trim());
@@ -36,12 +53,14 @@ authRouter.post('/register', (req, res) => {
 
   const hash = bcrypt.hashSync(password, 12);
   const name = (displayName || username).trim();
-  const result = db
-    .prepare('INSERT INTO users (username, display_name, password_hash) VALUES (?, ?, ?)')
-    .run(username.trim(), name, hash);
 
-  const userId = result.lastInsertRowid as number;
-  db.prepare('INSERT INTO profiles (user_id) VALUES (?)').run(userId);
+  const userId = createUserWithOnboarding({
+    username: username.trim(),
+    displayName: name,
+    passwordHash: hash,
+    onboardingWeightKg: onboardingWeightKg as number | undefined,
+    onboardingDate: onboardingDate as string | undefined,
+  });
 
   const token = jwt.sign({ userId, username: username.trim() }, jwtSecret(), { expiresIn: '7d' });
   res.json({ token, user: { username: username.trim(), displayName: name } });

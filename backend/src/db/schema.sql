@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS body_weight_logs (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   date       TEXT    NOT NULL,
   weight_kg  REAL    NOT NULL,
+  source     TEXT    NOT NULL DEFAULT 'manual',
   created_at TEXT    NOT NULL DEFAULT (datetime('now')),
   UNIQUE(user_id, date)
 );

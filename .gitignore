@@ -25,6 +25,13 @@ dist-ssr
 # Local-only archive of old notes/prototypes (kept on disk, not in the repo)
 _archive/
 
+# Poster / report artifacts — kept on disk, not in the repo
+poster.png
+poster.jpg
+college-logo.png
+/*.docx
+~$*.docx
+
 # Claude Code local settings/history
 .claude/
 

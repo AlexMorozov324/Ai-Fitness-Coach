@@ -105,7 +105,7 @@ describe.skipIf(!RUN_EVALS)('coachAgent evals (live OpenAI calls)', () => {
         expect(result.reply.length).toBeGreaterThan(0);
       }
     },
-    60_000,
+    120_000,
   );
 
   it(
@@ -130,6 +130,6 @@ describe.skipIf(!RUN_EVALS)('coachAgent evals (live OpenAI calls)', () => {
         }
       }
     },
-    60_000,
+    120_000,
   );
 });

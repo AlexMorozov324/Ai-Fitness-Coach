@@ -1,0 +1,57 @@
+
+
+Review the current feature set and decide which features should be removed.
+Complete the remaining development tasks and deploy the system.
+Identify improvements needed for the agent, mainly scalability and quality.
+Create unit tests for the main classes and components.
+Define an evaluation process for the agent’s performance.
+Prepare a QA document covering the entire system.
+Create failure scenarios and edge cases designed to challenge the agent.
+Test the agent’s safety, security, and resistance to common attacks.
+Evaluate MediaPipe’s working distance, reliability, and failure cases.
+Test MediaPipe under different backgrounds, walls, lighting, and camera conditions.
+
+
+
+
+
+לעשות עוד 3 דברים
+לחשוב איזה פיצרים להוריד
+2. לבדוק איכות qa אוטומציה
+3. deploy 
+
+האם לשפר את הagent 
+
+איזה אספקטים לשפר 
+סקטיבלתי 
+ואיכות
+
+לעשות unit test 
+לעשות ולואציה של האגינט 
+
+איזה סוגי בדיקות עושים למערכת 
+להציג מסמך של איכות
+לקורא מה זה unit test
+לעשות unit test לקאלסים
+
+לתאר סיטואציות שבו אנחנו מנסים להפיל את ה agent 
+
+
+לגבי הmediapipe לאיזה מרחק זה עובד 
+איך ניתן לשבור אתזה
+באיזה פלטפורה בנינו את הagent 
+לחשוב איזה בעיות יכולת להיות עם ה agnet 
+
+לבדוק את הsafety שלו 
+לבדוק באיזה ד
+
+
+לעשות מסמך בדיקות qa על כלל המערכת
+איזה סוגי התקפות על הagent 
+
+safety agent
+secruty agent 
+
+
+
+על mediapipe לנסות לבדוק מה קורה אם משנים את הקירות

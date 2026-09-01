@@ -36,3 +36,6 @@ _archive/
 *.njsproj
 *.sln
 *.sw?
+
+# Local snapshot archives — never in git (90MB copy of this repo)
+*.zip

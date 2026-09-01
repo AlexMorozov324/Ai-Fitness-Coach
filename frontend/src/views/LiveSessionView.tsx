@@ -89,6 +89,11 @@ const EXERCISE_SETUP: Record<string, { emoji: string; tips: string[] }> = {
   TricepDip:     { emoji: "🪑", tips: ["Camera to your SIDE", "Sit at the edge of a sturdy chair or bench", "Hands on the edge, fingers pointing forward", "Shoulder, elbow & wrist must be in frame"] },
 };
 
+// Unilateral exercises train one side at a time, so one "set" is two rounds of
+// the target reps with a switch-sides prompt in between. Add an exercise here if
+const UNILATERAL_EXERCISES = new Set<string>(["Lunge"]);
+const isUnilateral = (name?: string) => !!name && UNILATERAL_EXERCISES.has(name);
+
 export const LiveSessionView = ({
   userId,
   onEndSession,
@@ -121,6 +126,7 @@ export const LiveSessionView = ({
   const [currentExIndex, setCurrentExIndex] = useState(0);
   const [currentSet, setCurrentSet] = useState(1);
   const [currentReps, setCurrentReps] = useState(0);
+  const [currentLeg, setCurrentLeg] = useState<1 | 2>(1); // unilateral exercises only
   const [restTimeLeft, setRestTimeLeft] = useState(0);
   const [feedback, setFeedback] = useState("Starting AI Engine...");
   const [detectedError, setDetectedError] = useState("");
@@ -140,6 +146,8 @@ export const LiveSessionView = ({
   const currentExIndexRef = useRef(0);
   const currentSetRef = useRef(1);
   const currentRepsRef = useRef(0);
+  const currentLegRef = useRef<1 | 2>(1);  // which side of a unilateral set we're on
+  const firstLegRepsRef = useRef(0);       // leg 1's reps, held while the counter resets for leg 2
   // Latched between the target-hitting rep and the deferred handleSetComplete, so
   // extra reps in that window can't double-log the set.
   const setCompletePendingRef = useRef(false);
@@ -271,7 +279,10 @@ export const LiveSessionView = ({
     if (sessionState !== "IN_SET") return;
     const exercise = programRef.current?.exercises[currentExIndexRef.current]?.name;
     if (!exercise) return;
-    startRec(exercise, `set${currentSetRef.current}`);
+    startRec(
+      exercise,
+      `set${currentSetRef.current}${isUnilateral(exercise) ? `_leg${currentLegRef.current}` : ""}`,
+    );
     return () => stopRec();
   }, [sessionState, startRec, stopRec]);
 
@@ -313,17 +324,23 @@ export const LiveSessionView = ({
     if (!prog || !exercise) return;
 
     const durationSeconds = Math.max(1, Math.round((Date.now() - setStartRef.current) / 1000));
+    // A unilateral set is both legs: log them as one entry so the set count stays
+    // right, with reps and target both doubled so completion ratios still hold.
+    const legs = isUnilateral(exercise.name) ? 2 : 1;
     const log: ExerciseLog = {
       name: exercise.name,
-      reps: currentRepsRef.current,
+      reps: firstLegRepsRef.current + currentRepsRef.current,
       durationSeconds,
       feedback: [...currentSetErrorsRef.current],
       setNumber: currentSetRef.current,
-      targetReps: exercise.reps,
+      targetReps: exercise.reps * legs,
     };
     sessionLogsRef.current = [...sessionLogsRef.current, log];
     setSessionLogs([...sessionLogsRef.current]);
     currentSetErrorsRef.current = [];
+    firstLegRepsRef.current = 0;
+    currentLegRef.current = 1;
+    setCurrentLeg(1);
 
     const isLastSet = currentExIndexRef.current + 1 >= prog.exercises.length
       && currentSetRef.current >= exercise.sets;
@@ -357,6 +374,16 @@ export const LiveSessionView = ({
     speak(`Set ${isLastSet ? "complete" : currentSetRef.current + " done"}!`);
     if (isLastSet) { goToCooldown(); } else { goToResting(); }
   }, [speak]);
+
+  // --- Half-time of a unilateral set: prompt the switch and run the same reps again ---
+  // Re-enters EXERCISE_INTRO, which already speaks, resets the analyzer and the rep
+  // counter, then drops back into IN_SET. We never check which leg is actually used.
+  const startSecondLeg = useCallback(() => {
+    firstLegRepsRef.current = currentRepsRef.current;
+    currentLegRef.current = 2;
+    setCurrentLeg(2);
+    setSessionStateSync("EXERCISE_INTRO");
+  }, []);
 
   // --- Save & exit ---
  const saveAndExit = useCallback(async () => {
@@ -549,8 +576,12 @@ useEffect(() => {
   const prog = programRef.current;
   const ex = prog?.exercises[currentExIndexRef.current];
 
+  const switchingLegs = currentLegRef.current === 2;
+
   let announcement: string;
-  if (ex) {
+  if (switchingLegs) {
+    announcement = `Switch legs! Now the other side. ${ex?.reps ?? ""} reps. Go!`;
+  } else if (ex) {
     const setWord = currentSetRef.current === 1 ? "First set" : `Set ${currentSetRef.current}`;
     const totalSets = ex.sets;
     const isFirstExercise = currentExIndexRef.current === 0 && currentSetRef.current === 1;
@@ -567,7 +598,9 @@ useEffect(() => {
   speak(announcement);
 
   const timeout = window.setTimeout(() => {
-    setStartRef.current = Date.now();
+    // Leg 2 continues the same set — keep the original start time so the logged
+    // duration covers both legs.
+    if (!switchingLegs) setStartRef.current = Date.now();
     exerciseStateRef.current = createExerciseState();
     lastPhaseRef.current = "up"; // matches createExerciseState's initial phase
     repTimestampsRef.current = [];
@@ -576,7 +609,7 @@ useEffect(() => {
     setCompletePendingRef.current = false;
     setDetectedError("");
     setSessionStateSync("IN_SET");
-  }, 2500);
+  }, switchingLegs ? 5000 : 2500);
 
   return () => window.clearTimeout(timeout);
 // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -778,9 +811,11 @@ const startDetectionLoop = () => {
                 // screen and the last rep looks like it was never counted.
                 setCompletePendingRef.current = true;
                 speak(String(analysis.reps));
+                // Half a unilateral set: switch sides instead of ending the set.
+                const switchingLegs = isUnilateral(exName) && currentLegRef.current === 1;
                 window.setTimeout(() => {
                   if (unmountedRef.current || isSavingRef.current) return;
-                  handleSetComplete();
+                  if (switchingLegs) startSecondLeg(); else handleSetComplete();
                 }, FINAL_REP_HOLD_MS);
               } else {
                 const remaining = target - analysis.reps;
@@ -802,6 +837,12 @@ const startDetectionLoop = () => {
                     }
                   }
                 }
+
+                // A rep that counts can still carry coaching ("Go deeper — elbows to
+                // 90°!"). The analyzer emits it on the very frame the rep lands, and
+                // this branch owns that frame — spoken separately it would just be
+                // cancelled by the count, so it rides along in the same utterance.
+                if (analysis.feedback) cue += ` ${analysis.feedback}`;
 
                 dlog("[POSE DEBUG] speak cue:", cue);
                 speak(cue);
@@ -1178,6 +1219,21 @@ const startDetectionLoop = () => {
           );
         })()}
 
+        {/* SWITCH LEGS — half-time of a unilateral set */}
+        {sessionState === "EXERCISE_INTRO" && currentLeg === 2 && (
+          <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-md flex flex-col items-center justify-center text-center p-8">
+            <span className="text-8xl mb-4 animate-bounce">🔄</span>
+            <h2 className="text-4xl font-bold text-white mb-2">Switch Legs!</h2>
+            <p className="text-lg text-amber-300">
+              Now the other side —{" "}
+              <span className="font-bold text-white">
+                {program?.exercises[currentExIndex]?.reps ?? "—"} reps
+              </span>
+            </p>
+            <p className="text-slate-400 mt-6 text-sm">Get set — starting in a few seconds</p>
+          </div>
+        )}
+
         {/* RESTING */}
         {sessionState === "RESTING" && (
           <div className="absolute inset-0 bg-slate-900/80 backdrop-blur-md flex flex-col items-center justify-center text-center p-8">
@@ -1316,6 +1372,9 @@ const startDetectionLoop = () => {
             </span>
             <span className="text-6xl font-bold text-white leading-none">{currentReps}</span>
             <span className="text-xs text-slate-400 mt-0.5">/ {currentExercise?.reps ?? "—"} reps</span>
+            {isUnilateral(currentExercise?.name) && (
+              <span className="text-xs font-bold text-amber-400 mt-1">Leg {currentLeg} of 2</span>
+            )}
           </div>
         </div>
       )}

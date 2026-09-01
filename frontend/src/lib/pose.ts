@@ -36,10 +36,17 @@ export const EXERCISE_CONFIG = {
   Squat:         { depthAngle: 140, lockoutAngle: 165, advisoryDepthAngle: 100 },
   PushUp:        { depthAngle: 120, lockoutAngle: 160, advisoryDepthAngle: 100 },
   ShoulderPress: { depthAngle: 110, lockoutAngle: 155 },
-  Lunge:         { depthAngle: 130, lockoutAngle: 155 },
+  // Calibrated 2026-09-01 from lunge-good/-bad fixtures. Good reps bottomed out at
+  // 61-77 deg, deliberately shallow ones at 104-126 - no overlap. 95 sits in that gap
+  // with room on both sides; 80 is below every good rep, so the advisory stays quiet
+  // on real depth. The old 130 counted every shallow rep in the bad set.
+  Lunge:         { depthAngle: 95, lockoutAngle: 155, advisoryDepthAngle: 80 },
   BicepCurl:     { peakAngle: 60,   restAngle: 150 },
   LateralRaise:  { peakAngle: 75,   restAngle: 30 },
-  TricepDip:     { depthAngle: 100, lockoutAngle: 150 },
+  // advisoryDepthAngle calibrated 2026-09-01 from tricepdip-set1: the strong reps
+  // bottomed at 70-87 deg, the shallow ones at 92-94. 90 coaches the shallow pair
+  // without blocking them — the 100 deg counting gate is deliberately looser.
+  TricepDip:     { depthAngle: 100, lockoutAngle: 150, advisoryDepthAngle: 90 },
 };
 
 // Squat is judged in profile (side view). shoulderWidth / torsoLength below this
@@ -76,7 +83,13 @@ export type ExerciseState = {
   hitDepthThisRep: boolean;
   hitAdvisoryDepthThisRep: boolean;
   hitOverheadThisRep: boolean; // ShoulderPress discriminator: wrist passed above shoulder during this rep
+  backKneeNearFloorThisRep: boolean; // Lunge: back knee got within the floor gate during this rep
+  elbowDriftBaseline: number[]; // per-arm resting elbow drift (deg), [left, right] — self-calibrating
+  peakProgressSinceRest: number; // flexion exercises: how far towards the peak gate this attempt got (1 = reached it)
+  hipTopY: number;             // TricepDip: hip height at the top of the current rep
+  bodyLoweredThisRep: boolean; // TricepDip: the hips actually travelled down during this rep
   peakSinceDepth: number;      // highest driver angle since the last time we were below depth — powers the near-miss lockout cue
+  troughSinceLockout: number;  // lowest driver angle since the last time we were above lockout — powers the never-reached-depth cue
   formBrokenThisRep: boolean;  // latched true if a posture fault occurs mid-rep — blocks the count
   formFaultMsg: string;        // reason for the rejection, spoken when the rep is thrown out
   formFaultFrames: number;     // consecutive frames the fault condition has held (debounce)
@@ -90,7 +103,13 @@ export function createExerciseState(): ExerciseState {
     hitDepthThisRep: false,
     hitAdvisoryDepthThisRep: false,
     hitOverheadThisRep: false,
+    backKneeNearFloorThisRep: false,
+    elbowDriftBaseline: [Infinity, Infinity],
+    peakProgressSinceRest: 0,
+    hipTopY: Infinity,
+    bodyLoweredThisRep: false,
     peakSinceDepth: 0,
+    troughSinceLockout: Infinity,
     formBrokenThisRep: false,
     formFaultMsg: "",
     formFaultFrames: 0,
@@ -108,6 +127,35 @@ function latchFormFault(state: ExerciseState, msg: string) {
   state.formBrokenThisRep = true;
 }
 
+/**
+ * The lifter is doing a different movement altogether. Latches the rep as broken as
+ * well as pausing this frame — an early return ALONE leaves the phase machine
+ * untouched, so the offending frames are merely invisible and the rep still completes
+ * on the way back down. That is how a shoulder press scored full lateral-raise reps:
+ * up past the raise gate, overhead (skipped), and back down to count.
+ */
+function wrongExercise(state: ExerciseState, cue: string, reject: string): ExerciseAnalysis {
+  latchFormFault(state, reject);
+  return {
+    reps: state.reps, phase: state.phase, detectedError: "Wrong exercise",
+    feedback: cue, isGoodForm: false, driverAngle: 0,
+  };
+}
+
+/**
+ * The lifter is not in position at all (stood up, lay down, wandered off). Voids the
+ * attempt in progress instead of merely skipping the frame: skipping leaves the phase
+ * machine parked mid-rep, so standing up and sitting back down later completes a rep
+ * across the gap. Nothing is "wrong" here, so no fault is latched — the attempt simply
+ * never happened.
+ */
+function voidAttempt(state: ExerciseState) {
+  state.phase = "up";
+  state.hitDepthThisRep = false;
+  state.bodyLoweredThisRep = false;
+  state.phaseStableFrames = 0;
+}
+
 // Debounce a posture fault: call EVERY frame of the active (down) phase with whether
 // the fault condition currently holds. Returns true only once the condition has held
 // for FORM_FAULT_DEBOUNCE_FRAMES consecutive frames — so a single noisy MediaPipe
@@ -121,6 +169,83 @@ function confirmFormFault(state: ExerciseState, faulted: boolean): boolean {
 // inside this band gets a spoken cue; one that never got close was a partial, not a
 // failed lockout, and stays silent.
 const LOCKOUT_NEAR_MISS_DEGREES = 20;
+
+// How far apart the two arms must be before it reads as pressing one at a time rather
+// than the ordinary left/right asynchrony at the top of a clean rep.
+const ARM_IMBALANCE_DEGREES = 30;
+
+// Curl cheat gate: how far the upper arm may swing away from its own resting angle
+// before the rep is thrown out. Calibrated 2026-09-01 from bicepcurl-set1-good/-bad:
+// every clean rep peaked at 3-8 deg of drift, while swung reps ran 13-96 deg. 20 sits
+// in that gap with 12 deg of headroom over the worst good rep. Measured against a
+// per-arm baseline, not vertical, because camera angle and build leave a resting arm
+// several degrees off plumb (11 deg on the right in that fixture, 2 deg on the left).
+const CURL_ELBOW_DRIFT_MARGIN = 20;
+
+// Hand/elbow alignment gate: how far the wrist may sit off its own elbow's vertical
+// line, as a fraction of that arm's upper-arm length (a ratio, so it does not change
+// with how far the lifter stands from the camera). Judged per arm, independently.
+// Calibrated 2026-09-01 from the same fixtures, per rep attempt: every clean rep stayed
+// within 0.20, every bad one reached 0.34-1.01. 0.30 sits in that gap — 50% above the
+// worst good rep, below the mildest bad one — biased towards the bad end so an honest
+// rep is never thrown out, the same way the squat lean margin was set.
+const CURL_HAND_ALIGNMENT_RATIO = 0.30;
+
+// The alignment check reads a LEFT/RIGHT offset, which only means anything from the
+// front: filmed side-on the two shoulders collapse onto each other and the forearm
+// sweeps through the camera's X axis on every honest rep. Same shoulderWidth/torso
+// ratio the squat uses to spot a side view, but a looser gate — the curl fixtures were
+// filmed three-quarters on at 0.43-0.50, and a true side view sits far below 0.30.
+const CURL_FRONT_VIEW_MIN_RATIO = 0.30;
+
+// A flexion attempt that got at least this far towards the peak gate was a real try at
+// a rep and deserves to be told why it didn't count. Below it the lifter is resetting
+// between reps or fidgeting, and silence is right.
+const PARTIAL_REP_ATTEMPT_FRACTION = 0.5;
+// ...and it is judged once they come back down to here, i.e. back at rest.
+const PARTIAL_REP_REST_FRACTION = 0.25;
+
+/**
+ * Partial-rep advisory (flexion exercises — curl, lateral raise).
+ *
+ * The mirror of lockoutAdvisory below. When the lifter starts the movement but turns
+ * around before the peak gate, the phase machine never leaves "up", so the rest
+ * transition that holds every "didn't count" message never runs and the lifter hears
+ * NOTHING — for a whole set. Rejecting the rep silently is the half of the job that
+ * looks finished and isn't.
+ *
+ * Call once per frame with `progress`: how far into the movement they are as a fraction
+ * of the peak gate (1 = reached it), so each exercise maps its own geometry — the curl
+ * counts down from an extended arm, the raise counts up from one at rest. Returns "" when
+ * there is nothing to say.
+ */
+function partialRepAdvisory(state: ExerciseState, progress: number, msg: string): string {
+  // Past the peak gate the normal rep path owns this rep — drop the high-water mark, or
+  // it would still be standing at the top of the descent and fire on every good rep.
+  if (state.phase !== "up") {
+    state.peakProgressSinceRest = 0;
+    return "";
+  }
+  state.peakProgressSinceRest = Math.max(state.peakProgressSinceRest, progress);
+  if (progress > PARTIAL_REP_REST_FRACTION) return ""; // still moving
+
+  const attempted = state.peakProgressSinceRest >= PARTIAL_REP_ATTEMPT_FRACTION;
+  state.peakProgressSinceRest = 0;
+  return attempted ? msg : "";
+}
+
+// A lateral raise tops out around shoulder height; a press drives the wrists well
+// overhead. Calibrated 2026-09-01: clean raises peaked 0.088 above the shoulder in
+// normalized space, presses reached 0.25. 0.15 sits between — the old 0.08 was inside
+// the range of an honest raise and called one out as the wrong exercise.
+const LATERAL_RAISE_OVERHEAD_MARGIN = 0.15;
+
+// A dip lowers the whole body; bending the arms while sitting still traces the same
+// elbow angle. The hips must travel down by this fraction of the lifter's torso length
+// (a ratio, so it holds at any camera distance). Calibrated 2026-09-01 from
+// tricepdip-set1: every real dip descended 0.22-0.43 of a torso, while arm-only
+// movements — including an arm folded flat at 3 deg that scored a rep — managed 0.02.
+const DIP_MIN_HIP_DESCENT_RATIO = 0.15;
 
 // Near-miss lockout advisory (extension exercises). The lifter came out of the bottom
 // but stopped short of the lockout gate, so the rep correctly did not count — and
@@ -143,6 +268,60 @@ function lockoutAdvisory(
     state.peakSinceDepth < lockoutAngle;
   state.peakSinceDepth = 0;
   return nearMiss ? cue : "";
+}
+
+// How far above the depth gate still reads as a genuine attempt. A descent that stalls
+// inside this band gets told why it did not count; one that barely bent at all was never
+// an attempt and stays silent.
+const DEPTH_NEAR_MISS_DEGREES = 40;
+
+// Mirror image of lockoutAdvisory, at the BOTTOM of the rep. A lifter who never reaches
+// the depth gate never completes a phase cycle, so the rejection branch never runs and
+// the rep fails in total silence — eight shallow lunges in a row and not a word. Call
+// once per frame with the driver angle; fires when they come back up to lockout having
+// stalled short of depth. Returns "" when there is nothing to say.
+function depthAdvisory(
+  state: ExerciseState,
+  angle: number,
+  depthAngle: number,
+  lockoutAngle: number,
+  cue: string,
+): string {
+  if (angle <= lockoutAngle) {
+    if (angle < state.troughSinceLockout) state.troughSinceLockout = angle;
+    return "";
+  }
+  const nearMiss =
+    state.troughSinceLockout > depthAngle &&
+    state.troughSinceLockout <= depthAngle + DEPTH_NEAR_MISS_DEGREES;
+  state.troughSinceLockout = Infinity;
+  return nearMiss ? cue : "";
+}
+
+// How close the back knee must come to the floor, measured in shin lengths, before a
+// lunge counts as a real one. Calibrated 2026-09-01: good reps came within 0.08-0.21 of
+// the floor, deliberately shallow ones stayed at 0.59-0.82. 0.40 splits that gap.
+const LUNGE_FLOOR_RATIO = 0.4;
+
+// How far the back knee sits above the floor, as a fraction of that leg's shin length.
+// "The floor" is not a landmark, so the lower ankle stands in for it: the front foot is
+// flat while the back heel is lifted, which makes max(ankle.y) track the ground. Dividing
+// by shin length makes the result scale-free, so it survives the lifter standing nearer
+// or further from the camera. The ankle sits slightly above true floor level, so the
+// threshold above is calibrated from real reps rather than derived from geometry.
+// Returns NaN when the shin has no length to divide by (landmarks collapsed on top of
+// each other), which every comparison below treats as "no opinion".
+function backKneeFloorRatio(
+  leftKnee: NormalizedLandmark, rightKnee: NormalizedLandmark,
+  leftAnkle: NormalizedLandmark, rightAnkle: NormalizedLandmark,
+): number {
+  // The back knee is the one lower on screen — y grows downward.
+  const backLeft = leftKnee.y > rightKnee.y;
+  const knee = backLeft ? leftKnee : rightKnee;
+  const ankle = backLeft ? leftAnkle : rightAnkle;
+  const shin = Math.hypot(knee.x - ankle.x, knee.y - ankle.y);
+  if (shin === 0) return NaN;
+  return (Math.max(leftAnkle.y, rightAnkle.y) - knee.y) / shin;
 }
 
 // --- MediaPipe Initialization ---
@@ -192,6 +371,48 @@ function calculateAngle(a: NormalizedLandmark, b: NormalizedLandmark, c: Normali
 
 function isVisible(lm: NormalizedLandmark): boolean {
   return (lm.visibility ?? 0) >= MIN_LANDMARK_VISIBILITY;
+}
+
+type ArmAngleFn = (
+  s: NormalizedLandmark, e: NormalizedLandmark, w: NormalizedLandmark, h: NormalizedLandmark,
+) => number;
+
+/**
+ * The arms we can actually see, shoulder/elbow/wrist/hip apiece.
+ *
+ * Two-armed exercises are judged on BOTH arms. Picking whichever arm the model tracked
+ * better let a single-arm rep score a full count, and the pick was recomputed from a
+ * noisy visibility score every frame, so it could flip mid-rep and jump the driver
+ * angle between two arms. An arm below the visibility floor is dropped instead — a
+ * side-on camera degrades to the one arm we have rather than counting nothing.
+ */
+function trackedArms(pose: NormalizedLandmark[]) {
+  return [
+    { side: 0, s: pose[11], e: pose[13], w: pose[15], h: pose[23] },
+    { side: 1, s: pose[12], e: pose[14], w: pose[16], h: pose[24] },
+  ].filter((a) => isVisible(a.s) && isVisible(a.e) && isVisible(a.w));
+}
+
+/** Per-arm joint angle, one entry per tracked arm. Empty ⇒ nothing to judge. */
+function armAngles(
+  pose: NormalizedLandmark[],
+  angleOf: ArmAngleFn,
+): { angles: number[]; bothTracked: boolean } {
+  const arms = trackedArms(pose);
+  return {
+    angles: arms.map((a) => angleOf(a.s, a.e, a.w, a.h)),
+    bothTracked: arms.length === 2,
+  };
+}
+
+/**
+ * True when EVERY arm we can see has its wrist above its shoulder (by `margin` in
+ * normalized space). Used by the "wrong exercise" gates — one raised arm must not
+ * trip them while the other still hangs at rest.
+ */
+function allWristsAbove(pose: NormalizedLandmark[], margin = 0): boolean {
+  const arms = trackedArms(pose);
+  return arms.length > 0 && arms.every((a) => a.w.y < a.s.y - margin);
 }
 
 // Returns the angle (0–180°) of the shoulder→hip vector measured from horizontal.
@@ -453,25 +674,34 @@ export function analyzeShoulderPress(pose: NormalizedLandmark[], state: Exercise
   const leftWrist = pose[15], rightWrist = pose[16];
   const leftHip = pose[23], rightHip = pose[24];
 
+  // A press is two arms. Picking the better-tracked one and ignoring the other let a
+  // single-arm lockout score a full rep, so both arms are tracked independently and
+  // every gate runs off the one that is lagging behind.
+  const leftTracked = isVisible(leftShoulder) && isVisible(leftElbow) && isVisible(leftWrist);
+  const rightTracked = isVisible(rightShoulder) && isVisible(rightElbow) && isVisible(rightWrist);
+  const { angles, bothTracked } = armAngles(pose, (s, e, w) => calculateAngle(s, e, w));
+
   const useLeft = (leftShoulder.visibility ?? 0) > (rightShoulder.visibility ?? 0);
   const shoulder = useLeft ? leftShoulder : rightShoulder;
-  const elbow = useLeft ? leftElbow : rightElbow;
-  const wrist = useLeft ? leftWrist : rightWrist;
   const hip = useLeft ? leftHip : rightHip;
 
-  if (!isVisible(shoulder) || !isVisible(elbow) || !isVisible(wrist) || !isVisible(hip)) {
+  if (angles.length === 0 || !isVisible(hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
   }
   if (!isTorsoUpright(shoulder, hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for shoulder press", feedback: "Stand or sit upright facing the camera.", isGoodForm: false, driverAngle: 0 };
   }
 
-  const elbowAngle = calculateAngle(shoulder, elbow, wrist);
+  // Filmed from the side the far arm drops out, and the one arm left is both all we
+  // have and all we can fairly judge — armAngles has already dropped it by then.
+  const elbowAngle = Math.min(...angles);
 
-  // Track whether the wrist passed above shoulder height during this rep.
-  // wrist.y < shoulder.y in normalized coords (y increases downward) means wrist is overhead.
-  // Only a true press drives wrist overhead; bicep curls never do.
-  if (wrist.y < shoulder.y) {
+  // Track whether the wrists passed above shoulder height during this rep.
+  // wrist.y < shoulder.y in normalized coords (y increases downward) means overhead.
+  // Only a true press drives a wrist overhead; bicep curls never do.
+  const leftOverhead = leftTracked && leftWrist.y < leftShoulder.y;
+  const rightOverhead = rightTracked && rightWrist.y < rightShoulder.y;
+  if (bothTracked ? leftOverhead && rightOverhead : leftOverhead || rightOverhead) {
     state.hitOverheadThisRep = true;
   }
 
@@ -479,6 +709,12 @@ export function analyzeShoulderPress(pose: NormalizedLandmark[], state: Exercise
   // correctly not counted; this is the missing half — saying why.
   let feedback = lockoutAdvisory(state, elbowAngle, EXERCISE_CONFIG.ShoulderPress.depthAngle, EXERCISE_CONFIG.ShoulderPress.lockoutAngle,
     "Lock your elbows out overhead!");
+  // One arm locked out while the other stayed down. The rep correctly does not count —
+  // say so, or it is the same silent non-count the lockout cue above exists to fix.
+  if (bothTracked && Math.max(...angles) > cfg.lockoutAngle
+    && Math.max(...angles) - elbowAngle >= ARM_IMBALANCE_DEGREES) {
+    feedback = "Press both arms up together!";
+  }
   let detectedError = "";
   let isGoodForm = true;
 
@@ -538,26 +774,44 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
   const leftKnee = pose[25], rightKnee = pose[26];
   const leftAnkle = pose[27], rightAnkle = pose[28];
 
+  // A lunge is two legs. Following only the better-tracked one let the BACK knee
+  // straighten mid-lunge — front knee still bent at 80° — and cross the lockout gate,
+  // scoring a rep the lifter never stood up for. Both knees are tracked now and every
+  // gate runs off whichever one is still bent.
+  const leftTracked = isVisible(leftHip) && isVisible(leftKnee) && isVisible(leftAnkle);
+  const rightTracked = isVisible(rightHip) && isVisible(rightKnee) && isVisible(rightAnkle);
+  const bothTracked = leftTracked && rightTracked;
+
   const useLeft = (leftKnee.visibility ?? 0) > (rightKnee.visibility ?? 0);
   const shoulder = useLeft ? leftShoulder : rightShoulder;
   const hip = useLeft ? leftHip : rightHip;
   const knee = useLeft ? leftKnee : rightKnee;
-  const ankle = useLeft ? leftAnkle : rightAnkle;
 
-  if (!isVisible(hip) || !isVisible(knee) || !isVisible(ankle) || !isVisible(shoulder)) {
+  if ((!leftTracked && !rightTracked) || !isVisible(shoulder)) {
     return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
   }
   if (!isTorsoUpright(shoulder, hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for lunges", feedback: "Stand up straight facing sideways to start counting.", isGoodForm: false, driverAngle: 0 };
   }
 
-  const kneeAngle = calculateAngle(hip, knee, ankle);
+  // Infinity for an untracked leg makes the min fall through to the leg we can actually
+  // see: filmed side-on the far leg can drop below the visibility floor, and one leg is
+  // then both all we have and all we can fairly judge.
+  const leftKneeAngle = leftTracked ? calculateAngle(leftHip, leftKnee, leftAnkle) : Infinity;
+  const rightKneeAngle = rightTracked ? calculateAngle(rightHip, rightKnee, rightAnkle) : Infinity;
+  const kneeAngle = Math.min(leftKneeAngle, rightKneeAngle);
   const torsoAngle = calculateAngle(shoulder, hip, knee);
 
   // Tell the lifter when an ascent stopped just short of lockout. The rep is
   // correctly not counted; this is the missing half — saying why.
-  let feedback = lockoutAdvisory(state, kneeAngle, EXERCISE_CONFIG.Lunge.depthAngle, EXERCISE_CONFIG.Lunge.lockoutAngle,
+  let feedback = lockoutAdvisory(state, kneeAngle, cfg.depthAngle, cfg.lockoutAngle,
     "Stand all the way up to finish the rep!");
+  // A descent that stalls above the depth gate never completes a phase cycle, so without
+  // this it would not count and would not say why.
+  if (!feedback) {
+    feedback = depthAdvisory(state, kneeAngle, cfg.depthAngle, cfg.lockoutAngle,
+      "Not deep enough — bend your front knee more!");
+  }
   let detectedError = "";
   let isGoodForm = true;
 
@@ -572,6 +826,12 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
     }
   }
 
+  // How close the back knee came to the floor. Needs both legs — filmed side-on the far
+  // leg can drop out, and then this stays NaN and simply has no opinion.
+  const floorRatio = bothTracked
+    ? backKneeFloorRatio(leftKnee, rightKnee, leftAnkle, rightAnkle)
+    : NaN;
+
   if (kneeAngle < cfg.depthAngle) {
     if (state.phase === "up") {
       state.phaseStableFrames++;
@@ -584,6 +844,13 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
       state.hitDepthThisRep = true;
       state.phaseStableFrames = 0;
     }
+    // Strict-form advisory tracking — independent of the counting gate.
+    if (kneeAngle < cfg.advisoryDepthAngle) {
+      state.hitAdvisoryDepthThisRep = true;
+    }
+    if (floorRatio < LUNGE_FLOOR_RATIO) {
+      state.backKneeNearFloorThisRep = true;
+    }
   }
   else if (kneeAngle > cfg.lockoutAngle && state.phase === "down") {
     state.phaseStableFrames++;
@@ -592,16 +859,27 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
       state.phaseStableFrames = 0;
       if (state.hitDepthThisRep && !state.formBrokenThisRep) {
         state.reps += 1;
+        // Counted, but short of strict depth — coach without blocking. The floor cue is
+        // preferred when we measured it, because it names what the lifter can see.
+        if (!state.backKneeNearFloorThisRep && bothTracked) {
+          feedback = "Drop your back knee closer to the floor!";
+        } else if (!state.hitAdvisoryDepthThisRep) {
+          feedback = "Go deeper for full ROM!";
+        }
       } else if (state.hitDepthThisRep && state.formBrokenThisRep) {
         detectedError = "Didn't count — fix form.";
         feedback = state.formFaultMsg || "Fix your form — that rep didn't count!";
         isGoodForm = false;
       } else {
+        // The gate is the front knee angle, so the cue names the front knee. The back
+        // knee gets its own message above, where it is actually measured.
         detectedError = "Not deep enough.";
-        feedback = "Lower your back knee closer to the floor!";
+        feedback = "Bend your front knee deeper!";
         isGoodForm = false;
       }
       state.hitDepthThisRep = false;
+      state.hitAdvisoryDepthThisRep = false;
+      state.backKneeNearFloorThisRep = false;
       state.formBrokenThisRep = false;
       state.formFaultMsg = "";
       state.formFaultFrames = 0;
@@ -618,38 +896,94 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
 // Flexion exercise. peakAngle = arm fully curled (small angle). restAngle = arm extended.
 export function analyzeBicepCurl(pose: NormalizedLandmark[], state: ExerciseState): ExerciseAnalysis {
   const cfg = EXERCISE_CONFIG.BicepCurl;
-  const leftShoulder = pose[11], rightShoulder = pose[12];
-  const leftElbow = pose[13], rightElbow = pose[14];
-  const leftWrist = pose[15], rightWrist = pose[16];
-  const leftHip = pose[23], rightHip = pose[24];
+  // A curl is two arms. Both are measured; each end of the rep runs off the arm that
+  // is lagging, so curling one arm alone no longer scores a full rep.
+  const { angles, bothTracked } = armAngles(pose, (s, e, w) => calculateAngle(s, e, w));
+  const torsoSide = (pose[11].visibility ?? 0) > (pose[12].visibility ?? 0) ? 0 : 1;
+  const shoulder = pose[11 + torsoSide], hip = pose[23 + torsoSide];
 
-  const useLeft = (leftElbow.visibility ?? 0) > (rightElbow.visibility ?? 0);
-  const shoulder = useLeft ? leftShoulder : rightShoulder;
-  const elbow = useLeft ? leftElbow : rightElbow;
-  const wrist = useLeft ? leftWrist : rightWrist;
-  const hip = useLeft ? leftHip : rightHip;
-
-  if (!isVisible(shoulder) || !isVisible(elbow) || !isVisible(wrist) || !isVisible(hip)) {
+  if (angles.length === 0 || !isVisible(hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
   }
   if (!isTorsoUpright(shoulder, hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for curls", feedback: "Stand upright facing the camera to start counting.", isGoodForm: false, driverAngle: 0 };
   }
-  // At "up" (rest/extended) phase the arm should hang below the shoulder.
-  // If the wrist is well above shoulder height at rest it's a press starting position, not a curl.
-  // Tolerance 0.08 in normalized space covers natural arm-length variation.
-  if (state.phase === "up" && wrist.y < shoulder.y - 0.08) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Wrong exercise", feedback: "Lower your hands to starting position for a curl.", isGoodForm: false, driverAngle: 0 };
+  // At "up" (rest/extended) phase the arms should hang below the shoulders.
+  // If they are all well above shoulder height at rest it's a press starting position,
+  // not a curl. Tolerance 0.08 in normalized space covers natural arm-length variation.
+  if (state.phase === "up" && allWristsAbove(pose, 0.08)) {
+    return wrongExercise(state,
+      "Start with your arms hanging straight down at your sides.",
+      "Start with your arms down at your sides, then curl up. Rep didn't count!");
   }
 
-  const elbowAngle = calculateAngle(shoulder, elbow, wrist);
+  const lagging = Math.max(...angles);  // least-curled arm — gates the peak, drives the overlay
+  const leading = Math.min(...angles);  // most-curled arm — gates the return to rest
 
-  let feedback = "";
+  // One arm curled while the other stayed down. The rep correctly does not count —
+  // say so, or it is a silent non-count the lifter cannot explain.
+  let feedback = bothTracked && leading < cfg.peakAngle && lagging - leading >= ARM_IMBALANCE_DEGREES
+    ? "Curl both arms together!"
+    : "";
   let detectedError = "";
   let isGoodForm = true;
 
-  // "down" phase = peak (curled, small angle)
-  if (elbowAngle < cfg.peakAngle) {
+  // --- Form checks. Both feed ONE confirmFormFault call: the debounce is a single
+  // frame counter, so calling it twice per frame would have each check reset the
+  // other's streak and neither would ever confirm. ---
+  let swung = false;
+  let unaligned = false;
+
+  const shoulderWidth = Math.abs(pose[11].x - pose[12].x);
+  const torsoLength = Math.hypot(shoulder.x - hip.x, shoulder.y - hip.y);
+  const frontView = isVisible(pose[11]) && isVisible(pose[12]) && torsoLength > 0.01
+    && shoulderWidth / torsoLength >= CURL_FRONT_VIEW_MIN_RATIO;
+
+  for (const { side, s, e, w } of trackedArms(pose)) {
+    // Elbow drift — the swing cheat. A clean curl pivots at the elbow with the upper
+    // arm hanging still; heaving the elbows forward and up moves the weight with the
+    // shoulders instead, and the elbow ANGLE alone cannot see it (a swung rep traces
+    // the same 180 deg to 5 deg as a strict one). Each arm is judged against its own
+    // running resting minimum, so this calibrates itself to the camera and the lifter.
+    const drift = Math.abs(Math.atan2(e.x - s.x, e.y - s.y) * 180 / Math.PI);
+    state.elbowDriftBaseline[side] = Math.min(state.elbowDriftBaseline[side], drift);
+    if (drift - state.elbowDriftBaseline[side] >= CURL_ELBOW_DRIFT_MARGIN) swung = true;
+
+    // Hand/elbow alignment, per arm and independent of the other: the hand should stay
+    // stacked on its elbow's vertical line all the way up. Scaled by that arm's own
+    // upper-arm length so it reads the same at any distance from the camera.
+    const upperArm = Math.hypot(e.x - s.x, e.y - s.y);
+    if (frontView && upperArm > 0.01
+      && Math.abs(w.x - e.x) / upperArm >= CURL_HAND_ALIGNMENT_RATIO) {
+      unaligned = true;
+    }
+  }
+
+  // Same silent partial as the raise, counting down from an extended arm instead of up.
+  if (!feedback) {
+    feedback = partialRepAdvisory(state, (cfg.restAngle - lagging) / (cfg.restAngle - cfg.peakAngle),
+      "Curl all the way up to your shoulder!");
+  }
+
+  const fault = swung
+    ? { err: "Elbows swinging", cue: "Pin your elbows to your sides — curl, don't swing.",
+        reject: "Elbows swung out — that rep didn't count!" }
+    : unaligned
+    ? { err: "Hand out of line with elbow", cue: "Keep each hand stacked over its elbow.",
+        reject: "Hand drifted off the elbow line — that rep didn't count!" }
+    : null;
+
+  if (fault && confirmFormFault(state, true)) {
+    detectedError = fault.err;
+    feedback = fault.cue;
+    isGoodForm = false;
+    latchFormFault(state, fault.reject);
+  } else if (!fault) {
+    confirmFormFault(state, false); // a clean frame breaks the streak
+  }
+
+  // "down" phase = peak (BOTH arms curled, small angle)
+  if (lagging < cfg.peakAngle) {
     if (state.phase === "up") {
       state.phaseStableFrames++;
       if (state.phaseStableFrames >= PHASE_DEBOUNCE_FRAMES) {
@@ -662,8 +996,8 @@ export function analyzeBicepCurl(pose: NormalizedLandmark[], state: ExerciseStat
       state.phaseStableFrames = 0;
     }
   }
-  // "up" phase = rest (extended, large angle) → count rep on transition
-  else if (elbowAngle > cfg.restAngle && state.phase === "down") {
+  // "up" phase = rest (BOTH arms extended, large angle) → count rep on transition
+  else if (leading > cfg.restAngle && state.phase === "down") {
     state.phaseStableFrames++;
     if (state.phaseStableFrames >= PHASE_DEBOUNCE_FRAMES) {
       state.phase = "up";
@@ -689,7 +1023,7 @@ export function analyzeBicepCurl(pose: NormalizedLandmark[], state: ExerciseStat
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: elbowAngle };
+  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: lagging };
 }
 
 // --- 6. LATERAL RAISE LOGIC ---
@@ -699,37 +1033,41 @@ export function analyzeBicepCurl(pose: NormalizedLandmark[], state: ExerciseStat
 // angle < restAngle while in "down" ⇒ count rep.
 export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseState): ExerciseAnalysis {
   const cfg = EXERCISE_CONFIG.LateralRaise;
-  const leftShoulder = pose[11], rightShoulder = pose[12];
-  const leftElbow = pose[13], rightElbow = pose[14];
-  const leftWrist = pose[15], rightWrist = pose[16];
-  const leftHip = pose[23], rightHip = pose[24];
+  // Both arms, same reason as the curl: one raised arm is half a rep, not a rep.
+  const { angles, bothTracked } = armAngles(pose, (s, e, _w, h) => calculateAngle(h, s, e));
+  const torsoSide = (pose[11].visibility ?? 0) > (pose[12].visibility ?? 0) ? 0 : 1;
+  const shoulder = pose[11 + torsoSide], hip = pose[23 + torsoSide];
 
-  const useLeft = (leftShoulder.visibility ?? 0) > (rightShoulder.visibility ?? 0);
-  const shoulder = useLeft ? leftShoulder : rightShoulder;
-  const elbow = useLeft ? leftElbow : rightElbow;
-  const wrist = useLeft ? leftWrist : rightWrist;
-  const hip = useLeft ? leftHip : rightHip;
-
-  if (!isVisible(shoulder) || !isVisible(elbow) || !isVisible(hip) || !isVisible(wrist)) {
+  if (angles.length === 0 || !isVisible(hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
   }
   if (!isTorsoUpright(shoulder, hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for lateral raises", feedback: "Stand upright facing the camera to start counting.", isGoodForm: false, driverAngle: 0 };
   }
-  // Lateral raises peak at shoulder height — wrist should never go well above the shoulder.
-  // Shoulder press drives wrist clearly overhead; rejecting that here separates the two exercises.
+  // Lateral raises peak at shoulder height — wrists should never go well above the shoulders.
+  // Shoulder press drives wrists clearly overhead; rejecting that here separates the two exercises.
   // 0.08 tolerance in normalized space covers arm-length variation at the peak of a raise.
-  if (wrist.y < shoulder.y - 0.08) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Wrong exercise", feedback: "Keep your arms at shoulder level — this isn't a shoulder press.", isGoodForm: false, driverAngle: 0 };
+  if (allWristsAbove(pose, LATERAL_RAISE_OVERHEAD_MARGIN)) {
+    return wrongExercise(state,
+      "Arms out to the sides — stop level with your shoulders.",
+      "That went too high — lift out to the sides, no higher than your shoulders. Rep didn't count!");
   }
 
-  const raiseAngle = calculateAngle(hip, shoulder, elbow);
+  // Peak is the LARGE angle here, so the lagging arm is the LOWER one.
+  const lagging = Math.min(...angles);
+  const leading = Math.max(...angles);
 
-  let feedback = "";
+  // Turned around below shoulder height: the rep correctly does not count, and without
+  // this the whole set goes by in silence.
+  let feedback = partialRepAdvisory(state, lagging / cfg.peakAngle,
+    "Not high enough — lift out to the sides until your arms are level with your shoulders!");
+  if (bothTracked && leading > cfg.peakAngle && leading - lagging >= ARM_IMBALANCE_DEGREES) {
+    feedback = "Raise both arms together!";
+  }
   let detectedError = "";
   let isGoodForm = true;
 
-  if (raiseAngle > cfg.peakAngle) {
+  if (lagging > cfg.peakAngle) {
     if (state.phase === "up") {
       state.phaseStableFrames++;
       if (state.phaseStableFrames >= PHASE_DEBOUNCE_FRAMES) {
@@ -742,7 +1080,7 @@ export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseS
       state.phaseStableFrames = 0;
     }
   }
-  else if (raiseAngle < cfg.restAngle && state.phase === "down") {
+  else if (leading < cfg.restAngle && state.phase === "down") {
     state.phaseStableFrames++;
     if (state.phaseStableFrames >= PHASE_DEBOUNCE_FRAMES) {
       state.phase = "up";
@@ -755,7 +1093,7 @@ export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseS
         isGoodForm = false;
       } else {
         detectedError = "Didn't reach shoulder height.";
-        feedback = "Raise your arm up to shoulder level!";
+        feedback = "Lift out to the sides until your arms are level with your shoulders!";
         isGoodForm = false;
       }
       state.hitDepthThisRep = false;
@@ -768,7 +1106,7 @@ export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseS
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: raiseAngle };
+  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: lagging };
 }
 
 // --- 7. TRICEP DIP LOGIC ---
@@ -777,30 +1115,46 @@ export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseS
 // Discriminators: torso upright (not a push-up) + wrist below shoulder (not a press).
 export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseState): ExerciseAnalysis {
   const cfg = EXERCISE_CONFIG.TricepDip;
-  const leftShoulder = pose[11], rightShoulder = pose[12];
-  const leftElbow    = pose[13], rightElbow    = pose[14];
-  const leftWrist    = pose[15], rightWrist    = pose[16];
-  const leftHip      = pose[23], rightHip      = pose[24];
+  // Filmed from the side, so the far arm is usually occluded and we fall back to the
+  // near one. Reducing over the tracked arms — rather than re-picking a side from a
+  // noisy visibility score every frame — stops the driver angle hopping arms mid-rep.
+  const { angles } = armAngles(pose, (s, e, w) => calculateAngle(s, e, w));
+  const torsoSide = (pose[11].visibility ?? 0) > (pose[12].visibility ?? 0) ? 0 : 1;
+  const shoulder = pose[11 + torsoSide], hip = pose[23 + torsoSide];
 
-  const useLeft = (leftShoulder.visibility ?? 0) > (rightShoulder.visibility ?? 0);
-  const shoulder = useLeft ? leftShoulder : rightShoulder;
-  const elbow    = useLeft ? leftElbow    : rightElbow;
-  const wrist    = useLeft ? leftWrist    : rightWrist;
-  const hip      = useLeft ? leftHip      : rightHip;
-
-  if (!isVisible(shoulder) || !isVisible(elbow) || !isVisible(wrist) || !isVisible(hip)) {
+  if (angles.length === 0 || !isVisible(hip)) {
     return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
   }
   if (!isTorsoUpright(shoulder, hip)) {
+    voidAttempt(state);
     return { reps: state.reps, phase: state.phase, detectedError: "Sit upright for dips", feedback: "Sit at the edge of your chair facing sideways.", isGoodForm: false, driverAngle: 0 };
   }
-  // Wrist must be below shoulder — hands on surface, body held above.
-  // This rejects shoulder press (wrist goes overhead, wrist.y < shoulder.y).
-  if (wrist.y <= shoulder.y) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Wrong exercise", feedback: "Place your hands on the surface at your sides, not overhead.", isGoodForm: false, driverAngle: 0 };
+  // Wrists must be below the shoulders — hands on surface, body held above.
+  // This rejects shoulder press (wrists go overhead, wrist.y < shoulder.y).
+  if (allWristsAbove(pose)) {
+    return wrongExercise(state,
+      "Hands flat on the bench beside your hips, fingers pointing forward.",
+      "Keep your hands on the bench beside your hips. Rep didn't count!");
   }
 
-  const elbowAngle = calculateAngle(shoulder, elbow, wrist);
+  // The more-bent arm, exactly as the press does: depth needs one arm past the gate,
+  // lockout needs every tracked arm straight.
+  const elbowAngle = Math.min(...angles);
+
+  // Did the body actually go anywhere? Measured against the top of THIS rep, so a
+  // lifter who stands up and sits down again cannot bank the height difference.
+  const torsoLength = Math.hypot(shoulder.x - hip.x, shoulder.y - hip.y);
+  // Re-baseline while parked at the top, and only in the "up" phase — on the frame that
+  // completes a rep the phase is still "down", so the rep keeps the descent it earned.
+  // Without the reset, sitting back down between reps banked a descent that pre-paid
+  // for the next one, and an arm folded flat in the lap counted as a dip.
+  if (elbowAngle > cfg.lockoutAngle && state.phase === "up") {
+    state.hipTopY = hip.y;
+    state.bodyLoweredThisRep = false;
+  }
+  if (torsoLength > 0.01 && hip.y - state.hipTopY >= DIP_MIN_HIP_DESCENT_RATIO * torsoLength) {
+    state.bodyLoweredThisRep = true;
+  }
 
   // Tell the lifter when an ascent stopped just short of lockout. The rep is
   // correctly not counted; this is the missing half — saying why.
@@ -821,17 +1175,28 @@ export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseStat
       state.hitDepthThisRep = true;
       state.phaseStableFrames = 0;
     }
+    if (elbowAngle < cfg.advisoryDepthAngle) {
+      state.hitAdvisoryDepthThisRep = true;
+    }
   }
   else if (elbowAngle > cfg.lockoutAngle && state.phase === "down") {
     state.phaseStableFrames++;
     if (state.phaseStableFrames >= PHASE_DEBOUNCE_FRAMES) {
       state.phase = "up";
       state.phaseStableFrames = 0;
-      if (state.hitDepthThisRep && !state.formBrokenThisRep) {
+      if (state.hitDepthThisRep && state.bodyLoweredThisRep && !state.formBrokenThisRep) {
         state.reps += 1;
+        if (!state.hitAdvisoryDepthThisRep) {
+          // Counted, but didn't reach strict-form depth — coach without blocking.
+          feedback = "Go deeper — elbows to 90°!";
+        }
       } else if (state.hitDepthThisRep && state.formBrokenThisRep) {
         detectedError = "Didn't count — fix form.";
         feedback = state.formFaultMsg || "Fix your form — that rep didn't count!";
+        isGoodForm = false;
+      } else if (state.hitDepthThisRep && !state.bodyLoweredThisRep) {
+        detectedError = "Body stayed put.";
+        feedback = "Lower your whole body toward the floor — don't just bend your arms.";
         isGoodForm = false;
       } else {
         detectedError = "Not deep enough.";
@@ -839,6 +1204,8 @@ export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseStat
         isGoodForm = false;
       }
       state.hitDepthThisRep = false;
+      state.hitAdvisoryDepthThisRep = false;
+      state.bodyLoweredThisRep = false;
       state.formBrokenThisRep = false;
       state.formFaultMsg = "";
       state.formFaultFrames = 0;

@@ -45,8 +45,13 @@ const App = () => {
     setView("dashboard");
   };
 
-  const handleRegister = async (username: string, password: string, displayName: string) => {
-    const { token, user } = await api.register(username, password, displayName);
+  const handleRegister = async (
+    username: string,
+    password: string,
+    displayName: string,
+    weightKg?: number,
+  ) => {
+    const { token, user } = await api.register(username, password, displayName, weightKg);
     setToken(token);
     setStoredUser(user);
     setCurrentUser(user.username);

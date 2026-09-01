@@ -42,10 +42,10 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
 
-  register: (username: string, password: string, displayName: string) =>
+  register: (username: string, password: string, displayName: string, weightKg?: number) =>
     request<{ token: string; user: StoredUser }>('/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ username, password, displayName }),
+      body: JSON.stringify({ username, password, displayName, onboardingWeightKg: weightKg }),
     }),
 
   getProfile: () => request<UserProfile>('/profile'),

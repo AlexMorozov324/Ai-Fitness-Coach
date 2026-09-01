@@ -2,7 +2,12 @@ import React, { useState } from "react";
 
 interface AuthViewProps {
   onLogin: (username: string, password: string) => Promise<void>;
-  onRegister: (username: string, password: string, displayName: string) => Promise<void>;
+  onRegister: (
+    username: string,
+    password: string,
+    displayName: string,
+    weightKg?: number,
+  ) => Promise<void>;
 }
 
 export const AuthView = ({ onLogin, onRegister }: AuthViewProps) => {
@@ -10,6 +15,7 @@ export const AuthView = ({ onLogin, onRegister }: AuthViewProps) => {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [displayName, setDisplayName] = useState("");
+  const [weightKg, setWeightKg] = useState("");
   const [error, setError] = useState("");
   const [isLoading, setIsLoading] = useState(false);
 
@@ -22,7 +28,12 @@ export const AuthView = ({ onLogin, onRegister }: AuthViewProps) => {
       if (mode === "login") {
         await onLogin(username.trim(), password);
       } else {
-        await onRegister(username.trim(), password, displayName.trim() || username.trim());
+        await onRegister(
+          username.trim(),
+          password,
+          displayName.trim() || username.trim(),
+          weightKg ? Number(weightKg) : undefined,
+        );
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Something went wrong");
@@ -73,6 +84,29 @@ export const AuthView = ({ onLogin, onRegister }: AuthViewProps) => {
                 className="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-white placeholder-slate-500"
                 placeholder="e.g. Arnold"
               />
+            </div>
+          )}
+
+          {mode === "register" && (
+            <div>
+              <label className="block text-sm font-medium text-slate-300 mb-1">
+                Current Weight (kg){" "}
+                <span className="text-slate-500 font-normal">(optional)</span>
+              </label>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.1"
+                min="1"
+                max="500"
+                value={weightKg}
+                onChange={(e) => setWeightKg(e.target.value)}
+                className="w-full px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg focus:ring-2 focus:ring-blue-500 focus:outline-none text-white placeholder-slate-500"
+                placeholder="e.g. 82.5"
+              />
+              <p className="mt-1 text-xs text-slate-500">
+                Starts your weight history from day one.
+              </p>
             </div>
           )}
 

@@ -91,6 +91,7 @@ const EXERCISE_SETUP: Record<string, { emoji: string; tips: string[] }> = {
 
 // Unilateral exercises train one side at a time, so one "set" is two rounds of
 // the target reps with a switch-sides prompt in between. Add an exercise here if
+// it is single-sided.
 const UNILATERAL_EXERCISES = new Set<string>(["Lunge"]);
 const isUnilateral = (name?: string) => !!name && UNILATERAL_EXERCISES.has(name);
 

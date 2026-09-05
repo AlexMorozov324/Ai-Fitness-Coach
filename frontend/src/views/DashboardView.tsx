@@ -1,5 +1,9 @@
 import React, { useState } from "react";
 import { WorkoutSession, UserProfile, WorkoutProgram } from "../types";
+import { formatDateTime, formatDuration } from "../lib/format";
+import { MacroTiles } from "../components/MacroTiles";
+
+const SESSIONS_PER_PAGE = 10;
 
 interface DashboardViewProps {
   user: string;
@@ -27,38 +31,12 @@ export const DashboardView = ({
   onNavigateToPrograms,
 }: DashboardViewProps) => {
 
-  const telegramBannerKey = `telegram_banner_dismissed_${profile?.userId ?? 'unknown'}`;
-  const [telegramBannerDismissed, setTelegramBannerDismissed] = useState(
-    () => localStorage.getItem(telegramBannerKey) === 'true'
-  );
-
-  const dismissTelegramBanner = () => {
-    localStorage.setItem(telegramBannerKey, 'true');
-    setTelegramBannerDismissed(true);
-  };
-
   const isDeloadDue = (() => {
-    const startDate = (profile as UserProfile & { programStartDate?: string })?.programStartDate;
+    const startDate = profile?.programStartDate;
     if (!startDate) return false;
     const weeks = (Date.now() - new Date(startDate).getTime()) / (1000 * 60 * 60 * 24 * 7);
     return weeks >= 4;
   })();
-
-  const formatDate = (iso: string) =>
-    new Date(iso).toLocaleDateString(undefined, {
-      weekday: "short",
-      year: "numeric",
-      month: "short",
-      day: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    });
-
-  const formatDuration = (seconds: number) => {
-    const m = Math.floor(seconds / 60);
-    const s = seconds % 60;
-    return `${m}m ${s}s`;
-  };
 
   const renderProgram = (program: WorkoutProgram) => (
     <div className="space-y-4 text-slate-200">
@@ -99,6 +77,15 @@ export const DashboardView = ({
     </div>
   );
 
+  // History is paged so a long training log doesn't turn the dashboard into an
+  // endless scroll. Sessions arrive newest-first from the API.
+  const [historyPage, setHistoryPage] = useState(0);
+  const pageCount = Math.max(1, Math.ceil(sessions.length / SESSIONS_PER_PAGE));
+  // Clamp rather than store: deleting sessions can leave the page index past the end.
+  const currentPage = Math.min(historyPage, pageCount - 1);
+  const firstOnPage = currentPage * SESSIONS_PER_PAGE;
+  const visibleSessions = sessions.slice(firstOnPage, firstOnPage + SESSIONS_PER_PAGE);
+
   const totalTime = sessions.reduce((acc, s) => acc + s.totalDurationSeconds, 0);
   const totalReps = sessions.flatMap(s => s.exercises).reduce((acc, e) => acc + e.reps, 0);
 
@@ -117,7 +104,7 @@ export const DashboardView = ({
               onClick={onNavigateToProfile}
               className="text-sm bg-slate-800 hover:bg-slate-700 border border-slate-600 px-3 py-1.5 rounded-lg transition-colors"
             >
-              Edit Profile
+              My Profile
             </button>
             <button
               onClick={onLogout}
@@ -127,43 +114,6 @@ export const DashboardView = ({
             </button>
           </div>
         </header>
-
-        {/* Telegram Onboarding Banner */}
-        {profile?.telegramBotUsername && !profile.telegramLinked && !telegramBannerDismissed && (
-          <div className="mb-6 bg-sky-900/40 border border-sky-700/50 rounded-2xl p-5 relative">
-            <button
-              onClick={dismissTelegramBanner}
-              className="absolute top-3 right-3 text-sky-400 hover:text-white transition-colors text-lg leading-none"
-            >
-              ✕
-            </button>
-            <p className="text-sky-300 font-bold text-base mb-1">Connect to Telegram for coaching on the go</p>
-            <p className="text-sky-200/70 text-sm mb-2">Get workout reminders, log weight, and chat with your coach directly from Telegram.</p>
-            <p className="text-sky-200/60 text-sm mb-4">
-              To connect, open the bot and send:{" "}
-              <span className="font-mono bg-sky-950/60 text-sky-300 px-1.5 py-0.5 rounded">/link username password</span>
-              <span className="text-sky-400/60 ml-2 text-xs">(e.g. /link alex 1234)</span>
-            </p>
-            <div className="flex items-center gap-3">
-              <a
-                href={`https://t.me/${profile.telegramBotUsername.replace(/^@/, '')}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="bg-sky-600 hover:bg-sky-500 text-white font-bold px-4 py-2 rounded-xl text-sm transition-all"
-              >
-                Open Telegram Bot →
-              </a>
-              <a
-                href={`https://t.me/${profile.telegramBotUsername.replace(/^@/, '')}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-sky-400 hover:text-sky-300 text-sm transition-colors"
-              >
-                {profile.telegramBotUsername.startsWith('@') ? profile.telegramBotUsername : `@${profile.telegramBotUsername}`}
-              </a>
-            </div>
-          </div>
-        )}
 
         {/* Deload Banner */}
         {isDeloadDue && (
@@ -190,19 +140,12 @@ export const DashboardView = ({
             {profile.dailyCalories && (
               <div className="mt-5 pt-4 border-t border-slate-700">
                 <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">Daily Nutrition Targets</h3>
-                <div className="grid grid-cols-4 gap-2">
-                  {[
-                    { label: "Calories", value: profile.dailyCalories, unit: "kcal", color: "text-amber-300" },
-                    { label: "Protein", value: profile.dailyProteinG, unit: "g", color: "text-blue-300" },
-                    { label: "Carbs", value: profile.dailyCarbsG, unit: "g", color: "text-green-300" },
-                    { label: "Fat", value: profile.dailyFatG, unit: "g", color: "text-pink-300" },
-                  ].map(({ label, value, unit, color }) => (
-                    <div key={label} className="bg-slate-900/60 rounded-xl p-2.5 text-center border border-slate-700">
-                      <div className={`text-base font-bold ${color}`}>{value}<span className="text-xs font-normal ml-0.5">{unit}</span></div>
-                      <div className="text-xs text-slate-500 mt-0.5">{label}</div>
-                    </div>
-                  ))}
-                </div>
+                <MacroTiles
+                  calories={profile.dailyCalories}
+                  proteinG={profile.dailyProteinG}
+                  carbsG={profile.dailyCarbsG}
+                  fatG={profile.dailyFatG}
+                />
                 <p className="text-xs text-slate-600 mt-2">AI-calculated based on your profile & program intensity</p>
               </div>
             )}
@@ -211,10 +154,10 @@ export const DashboardView = ({
           <div className="mb-8 bg-slate-800/50 border border-dashed border-slate-600 rounded-2xl p-6 text-center">
             <p className="text-slate-400 mb-3">No workout program yet.</p>
             <button
-              onClick={onNavigateToProfile}
+              onClick={onNavigateToChat}
               className="text-blue-400 hover:text-blue-300 underline text-sm"
             >
-              Go to Profile to generate your plan →
+              Ask your coach to build one →
             </button>
           </div>
         )}
@@ -227,7 +170,7 @@ export const DashboardView = ({
             <p className="text-slate-400 mb-6 max-w-sm text-sm">
               {profile?.currentProgram
                 ? "Your AI coach will guide you through your custom plan, track reps, and watch your form."
-                : "You'll need a workout program first — generate one from your Profile or build one manually."}
+                : "You'll need a workout program first — ask your AI coach for one, or build it yourself."}
             </p>
             <button
               onClick={onStartSession}
@@ -291,54 +234,95 @@ export const DashboardView = ({
         </div>
 
         {/* History */}
-        <h2 className="text-lg font-bold mb-4 border-b border-slate-700 pb-2 flex items-center gap-2">
-          <span>📅</span> Workout History
-        </h2>
+        <div className="flex items-center justify-between mb-4 border-b border-slate-700 pb-2">
+          <h2 className="text-lg font-bold flex items-center gap-2">
+            <span>📅</span> Workout History
+          </h2>
+          {sessions.length > 0 && (
+            <span className="text-xs text-slate-500">
+              {sessions.length} session{sessions.length === 1 ? "" : "s"}
+            </span>
+          )}
+        </div>
+
         {sessions.length === 0 ? (
           <div className="text-center py-12 bg-slate-800/50 rounded-xl border border-dashed border-slate-700">
             <p className="text-slate-500">No workouts recorded yet. Start your first session!</p>
           </div>
         ) : (
-          <div className="space-y-4">
-            {sessions.map((session) => (
-              <div key={session.id} className="bg-slate-800 rounded-xl p-4 border border-slate-700">
-                <div className="flex justify-between items-center mb-3">
-                  <h4 className="font-semibold text-slate-200">{formatDate(session.date)}</h4>
-                  <span className="bg-slate-700 px-3 py-1 rounded-full text-xs text-blue-300 font-mono">
-                    {formatDuration(session.totalDurationSeconds)}
-                  </span>
-                </div>
-                {session.exercises.length > 0 ? (
-                  <div className="space-y-1.5">
-                    {session.exercises.map((ex, idx) => (
-                      <div
-                        key={idx}
-                        className="flex justify-between items-center text-sm p-2 bg-slate-900/50 rounded-lg"
-                      >
-                        <div>
-                          <span className="font-medium text-slate-200">{ex.name}</span>
-                          {ex.feedback?.length > 0 && (
-                            <span className="ml-2 text-xs text-amber-400/80">
-                              ⚠ {ex.feedback.join(", ")}
-                            </span>
-                          )}
-                        </div>
-                        <div className="text-right">
-                          {ex.reps > 0 && (
-                            <span className="text-blue-400 font-bold text-xs block">{ex.reps} reps</span>
-                          )}
-                          <span className="text-slate-500 font-mono text-xs">
-                            {formatDuration(ex.durationSeconds)}
-                          </span>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500">No exercises logged.</p>
-                )}
+          <div className="bg-slate-800 rounded-xl border border-slate-700 overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="text-left text-xs uppercase tracking-wider text-slate-500 border-b border-slate-700">
+                    <th className="px-4 py-3 font-bold">Date</th>
+                    <th className="px-4 py-3 font-bold">Program</th>
+                    <th className="px-4 py-3 font-bold">Exercises</th>
+                    <th className="px-4 py-3 font-bold text-right">Reps</th>
+                    <th className="px-4 py-3 font-bold text-right">Duration</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {visibleSessions.map((session) => (
+                    <tr key={session.id} className="border-b border-slate-700/50 last:border-0 hover:bg-slate-700/20">
+                      <td className="px-4 py-3 text-slate-200 whitespace-nowrap">
+                        {formatDateTime(session.date)}
+                      </td>
+                      <td className="px-4 py-3 text-slate-400 whitespace-nowrap">
+                        {session.programName || "—"}
+                      </td>
+                      <td className="px-4 py-3 text-slate-300">
+                        {session.exercises.length === 0 ? (
+                          <span className="text-slate-600">No exercises logged</span>
+                        ) : (
+                          <div className="flex flex-wrap gap-x-3 gap-y-1">
+                            {session.exercises.map((ex, i) => (
+                              <span key={i} className="whitespace-nowrap">
+                                {ex.name}{" "}
+                                <span className="text-blue-400 font-medium">{ex.reps}</span>
+                                {ex.feedback?.length > 0 && (
+                                  <span className="text-amber-400/80" title={ex.feedback.join(", ")}> ⚠</span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </td>
+                      <td className="px-4 py-3 text-right font-bold text-blue-400 whitespace-nowrap">
+                        {session.exercises.reduce((sum, ex) => sum + ex.reps, 0)}
+                      </td>
+                      <td className="px-4 py-3 text-right text-slate-400 font-mono whitespace-nowrap">
+                        {formatDuration(session.totalDurationSeconds)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {pageCount > 1 && (
+              <div className="flex items-center justify-between px-4 py-3 border-t border-slate-700 bg-slate-800/60">
+                <button
+                  onClick={() => setHistoryPage(currentPage - 1)}
+                  disabled={currentPage === 0}
+                  className="px-3 py-1.5 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 disabled:opacity-40 disabled:hover:bg-slate-700 disabled:cursor-not-allowed transition-colors"
+                >
+                  ← Back
+                </button>
+                <span className="text-xs text-slate-500">
+                  Showing {firstOnPage + 1}–{firstOnPage + visibleSessions.length} of {sessions.length}
+                  <span className="mx-2 text-slate-700">·</span>
+                  Page {currentPage + 1} of {pageCount}
+                </span>
+                <button
+                  onClick={() => setHistoryPage(currentPage + 1)}
+                  disabled={currentPage >= pageCount - 1}
+                  className="px-3 py-1.5 rounded-lg text-sm font-medium bg-slate-700 hover:bg-slate-600 disabled:opacity-40 disabled:hover:bg-slate-700 disabled:cursor-not-allowed transition-colors"
+                >
+                  Next →
+                </button>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>

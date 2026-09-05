@@ -42,10 +42,10 @@ export const api = {
       body: JSON.stringify({ username, password }),
     }),
 
-  register: (username: string, password: string, displayName: string, weightKg?: number) =>
+  register: (username: string, password: string, displayName: string) =>
     request<{ token: string; user: StoredUser }>('/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ username, password, displayName, onboardingWeightKg: weightKg }),
+      body: JSON.stringify({ username, password, displayName }),
     }),
 
   getProfile: () => request<UserProfile>('/profile'),
@@ -70,19 +70,40 @@ export const api = {
       body: JSON.stringify({ profile, recentSessions: recentSessions.slice(0, 5) }),
     }),
 
+  // `turnId` names this turn so it can be cancelled; `signal` aborts the fetch
+  // locally. Both are needed — see cancelChat.
   chat: (
     message: string,
     history: Array<{ role: string; text: string }>,
     profile?: UserProfile,
     sessions?: WorkoutSession[],
+    turnId?: string,
+    signal?: AbortSignal,
   ) =>
-    request<{ reply: string; sources?: string[]; savedProgram?: WorkoutProgram | null }>('/ai/chat', {
+    request<{ reply: string; savedProgram?: WorkoutProgram | null }>('/ai/chat', {
       method: 'POST',
-      body: JSON.stringify({ message, history, profile, sessions }),
+      body: JSON.stringify({ message, history, profile, sessions, turnId }),
+      signal,
+    }),
+
+  /**
+   * Tells the server to stop generating a turn. Aborting the fetch alone is not
+   * enough: a proxy in between can keep the upstream request open, leaving the
+   * agent running and the turn saved. `keepalive` so this survives the abort of
+   * the request it is cancelling.
+   */
+  cancelChat: (turnId: string) =>
+    request<{ cancelled: boolean }>('/ai/chat/cancel', {
+      method: 'POST',
+      body: JSON.stringify({ turnId }),
+      keepalive: true,
     }),
 
   getChatHistory: () =>
     request<Array<{ role: string; text: string }>>('/chat/history'),
+
+  clearChatHistory: () =>
+    request<{ deleted: number }>('/chat/history', { method: 'DELETE' }),
 
   saveCheckin: (checkin: DailyCheckin) =>
     request<{ success: boolean }>('/checkins', {

@@ -11,26 +11,28 @@ import {
   smoothLandmarks,
   SMOOTHING_ALPHA,
 } from "../lib/pose";
+import {
+  EXERCISE_REQUIRED_JOINTS,
+  EXERCISE_SETUP,
+  PHASE_LABELS,
+  isUnilateral,
+} from "../lib/exercises";
+import { formatDuration } from "../lib/format";
 import { trimFrame, type PoseRecording } from "../lib/poseRecording";
 
-// Gate the firehose of [POSE DEBUG] logs to dev only. Production builds at 15 Hz
-// were paying real CPU + heap pressure for these. Phase-transition logs stay
-// (rare, useful for QA).
-const DEBUG_POSE = import.meta.env.DEV;
-const dlog = (...args: unknown[]) => { if (DEBUG_POSE) console.log(...args); };
-
-type SessionState = "CHECKIN" | "LOADING" | "NO_PROGRAM" | "CAMERA_ERROR" | "ANNOUNCING" | "WARMUP" | "WAITING_READY" | "EXERCISE_INTRO" | "IN_SET" | "RPE_INPUT" | "RESTING" | "COOLDOWN" | "FINISHED" | "DEBRIEFING";
-
-// Cooldown stretches keyed by exercise name
-const COOLDOWN_FOR_EXERCISE: Record<string, string[]> = {
-  Squat:         ["Standing quad stretch — 30s each leg", "Pigeon pose hip opener — 30s each side"],
-  Lunge:         ["Hip flexor lunge stretch — 30s each side", "Standing quad stretch — 30s each leg"],
-  PushUp:        ["Doorway chest stretch — 30s each side", "Tricep overhead stretch — 20s each arm"],
-  ShoulderPress: ["Cross-body shoulder stretch — 20s each arm", "Neck side stretch — 15s each side"],
-  BicepCurl:     ["Wall bicep stretch — 30s each arm"],
-  LateralRaise:  ["Cross-body shoulder stretch — 20s each arm"],
-  TricepDip:     ["Overhead tricep stretch — 20s each arm", "Cross-body shoulder stretch — 20s each arm"],
-};
+type SessionState =
+  | "CHECKIN"
+  | "LOADING"
+  | "NO_PROGRAM"
+  | "CAMERA_ERROR"
+  | "ANNOUNCING"
+  | "WARMUP"
+  | "WAITING_READY"
+  | "EXERCISE_INTRO"
+  | "IN_SET"
+  | "RESTING"
+  | "FINISHED"
+  | "DEBRIEFING";
 
 // Throttle detection to ~15fps — enough for rep counting, saves CPU
 const DETECTION_INTERVAL_MS = 66;
@@ -44,56 +46,42 @@ const AUTO_RECORD_SETS = true;
 // replaces it. Long enough to read, short enough not to feel like a stall.
 const FINAL_REP_HOLD_MS = 800;
 
-// MediaPipe landmark indices for exercise-critical joints + their human names
-const EXERCISE_REQUIRED_JOINTS: Record<string, Array<[number, string]>> = {
-  // Squat omits the knee on purpose: at the bottom of a forward lean the torso
-  // partly occludes the knee so its confidence drops below the gate, but it's still
-  // physically between the (visible) hip and ankle. MediaPipe keeps estimating its
-  // position, so we trust that estimate and let analyzeSquat run the form check
-  // instead of bailing with a spurious "knees not visible" warning.
-  Squat:         [[23, "hip"], [27, "ankle"]],
-  Lunge:         [[23, "hip"], [25, "knee"], [27, "ankle"]],
-  PushUp:        [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
-  ShoulderPress: [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
-  BicepCurl:     [[13, "elbow"], [15, "wrist"]],
-  LateralRaise:  [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
-  TricepDip:     [[11, "shoulder"], [13, "elbow"], [15, "wrist"]],
-};
 // Single visibility knob, imported from pose.ts. Applies BOTH to this upstream
 // "step back if joint is hidden" gate AND to the analyzer's internal isVisible() check.
 // One number, two enforcement points — keeps them in sync.
 const JOINT_VISIBILITY_THRESHOLD = MIN_LANDMARK_VISIBILITY;
 
-// Per-exercise UI label for the current phase. The analyzer's `phase` field
-// uses "up"/"down" with semantics that flip across exercises (e.g. curl "down"
-// means fully curled, not arms-down). Map to body-position labels for the
-// live overlay so users debugging their reps don't get confused.
-const PHASE_LABELS: Record<string, { up: string; down: string }> = {
-  Squat:         { up: "Standing", down: "Bottom" },
-  PushUp:        { up: "Top",      down: "Bottom" },
-  ShoulderPress: { up: "Locked",   down: "Racked" },
-  Lunge:         { up: "Standing", down: "Bottom" },
-  BicepCurl:     { up: "Extended", down: "Curled" },
-  LateralRaise:  { up: "At side",  down: "Raised" },
-  TricepDip:     { up: "Top",      down: "Bottom" },
-};
+// Rest inserted between two different exercises, independent of a program's
+// per-exercise rest between sets.
+const REST_BETWEEN_EXERCISES_SECONDS = 10;
 
-// Per-exercise camera setup instructions (shown on WAITING_READY screen)
-const EXERCISE_SETUP: Record<string, { emoji: string; tips: string[] }> = {
-  Squat:         { emoji: "🦵", tips: ["Camera to your SIDE — full body visible", "Feet shoulder-width apart", "Head to ankles must be in frame"] },
-  Lunge:         { emoji: "🦵", tips: ["Camera to your SIDE — full body visible", "Stand at one end of your space", "Head to ankles must be in frame"] },
-  PushUp:        { emoji: "💪", tips: ["Camera to your SIDE on the floor", "Get into push-up position (facing sideways)", "Shoulder, elbow & wrist must be in frame"] },
-  ShoulderPress: { emoji: "🏋️", tips: ["Face the camera", "Weights at shoulder level to start", "Full upper body in frame"] },
-  BicepCurl:     { emoji: "💪", tips: ["Face the camera", "Arms extended at your sides", "Full arms visible from shoulder to wrist"] },
-  LateralRaise:  { emoji: "🙌", tips: ["Face the camera", "Arms at your sides to start", "Full width — both elbows visible"] },
-  TricepDip:     { emoji: "🪑", tips: ["Camera to your SIDE", "Sit at the edge of a sturdy chair or bench", "Hands on the edge, fingers pointing forward", "Shoulder, elbow & wrist must be in frame"] },
-};
-
-// Unilateral exercises train one side at a time, so one "set" is two rounds of
-// the target reps with a switch-sides prompt in between. Add an exercise here if
-// it is single-sided.
-const UNILATERAL_EXERCISES = new Set<string>(["Lunge"]);
-const isUnilateral = (name?: string) => !!name && UNILATERAL_EXERCISES.has(name);
+// One 1-5 check-in slider. Module scope on purpose: declared inside the render
+// branch it would be a new component type every render, so React would remount
+// the input (and drop focus) on each keystroke.
+const SliderRow = ({
+  label,
+  value,
+  onChange,
+}: {
+  label: string;
+  value: number;
+  onChange: (v: number) => void;
+}) => (
+  <div className="space-y-2">
+    <div className="flex justify-between items-center">
+      <span className="text-slate-300 font-medium">{label}</span>
+      <span className="text-blue-400 font-bold text-lg w-6 text-center">{value}</span>
+    </div>
+    <input
+      type="range" min={1} max={5} step={1} value={value}
+      onChange={(e) => onChange(Number(e.target.value))}
+      className="w-full accent-blue-500 cursor-pointer"
+    />
+    <div className="flex justify-between text-xs text-slate-500">
+      <span>Poor</span><span>Excellent</span>
+    </div>
+  </div>
+);
 
 export const LiveSessionView = ({
   userId,
@@ -107,7 +95,6 @@ export const LiveSessionView = ({
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const requestRef = useRef<number>(0);
-  const REST_BETWEEN_EXERCISES_SECONDS = 10;
   const streamRef = useRef<MediaStream | null>(null); // held so we can stop tracks on unmount
 
   // --- Check-in state ---
@@ -163,7 +150,6 @@ export const LiveSessionView = ({
   const lastDetectionRef = useRef(0); // timestamp of last detection — for fps throttle
   const repTimestampsRef = useRef<number[]>([]); // wall-clock ms of each rep in current set
   const detectedErrorRef = useRef(""); // mirror of detectedError state for rAF loop
-  const pendingAfterRPERef = useRef<(() => void) | null>(null); // callback to run after RPE selected
   const lastOverlayUpdateRef = useRef(0); // last wall-clock ms we set live angle/phase state
   const lastPhaseRef = useRef<"up" | "down">("up"); // for phase-transition logging
   const pendingSpeakRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -174,27 +160,11 @@ export const LiveSessionView = ({
   const recordingRef = useRef<PoseRecording | null>(null);       // non-null while capturing
   const recLabelRef = useRef("");                                // filename suffix for the current capture
 
-  // Cooldown
-  const [cooldownItems, setCooldownItems] = useState<string[]>([]);
-  const [cooldownStep, setCooldownStep] = useState(0);
-
   // Sync state + ref atomically
   const setSessionStateSync = (s: SessionState) => {
     sessionStateRef.current = s;
     setSessionState(s);
   };
-
-  // RPE selection handler
-  const handleRPESelect = useCallback((rpe: number) => {
-    // Tag the most recent log entry
-    const logs = sessionLogsRef.current;
-    if (logs.length > 0) {
-      logs[logs.length - 1] = { ...logs[logs.length - 1], rpe };
-      setSessionLogs([...logs]);
-    }
-    pendingAfterRPERef.current?.();
-    pendingAfterRPERef.current = null;
-  }, []);
 
   // --- Speech helper ---
   const speak = useCallback((text: string, onEnd?: () => void) => {
@@ -314,7 +284,6 @@ export const LiveSessionView = ({
       () => setElapsedSeconds(Math.floor((Date.now() - sessionStartRef.current) / 1000)),
       1000
     );
-      dlog("[POSE DEBUG] SESSION STATE:", sessionState);
     return () => clearInterval(id);
   }, [sessionState]);
 
@@ -371,7 +340,6 @@ export const LiveSessionView = ({
       speak("Last set done! Great work!");
     };
 
-    // RPE_INPUT temporarily bypassed — skip straight to rest/cooldown.
     speak(`Set ${isLastSet ? "complete" : currentSetRef.current + " done"}!`);
     if (isLastSet) { goToCooldown(); } else { goToResting(); }
   }, [speak]);
@@ -548,7 +516,6 @@ export const LiveSessionView = ({
         startDetectionLoop();
       }
     });
-      dlog("[POSE DEBUG] SESSION STATE:", sessionState);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionState]);
 
@@ -566,7 +533,6 @@ export const LiveSessionView = ({
     }
     const item = warmup[warmupStep];
     speak(`Step ${warmupStep + 1}: ${item}. Take about 30 seconds.`);
-    dlog("[POSE DEBUG] SESSION STATE:", sessionState);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessionState, warmupStep]);
 
@@ -616,7 +582,6 @@ useEffect(() => {
 // eslint-disable-next-line react-hooks/exhaustive-deps
 }, [sessionState, currentSet, currentExIndex]);
 
-
   // --- 3. Rest countdown ---
   useEffect(() => {
     if (sessionState !== "RESTING" || restTimeLeft <= 0) return;
@@ -638,7 +603,6 @@ const startDetectionLoop = () => {
   const detectFrame = async () => {
     try {
       const state = sessionStateRef.current;
-      dlog("[POSE DEBUG] FRAME STATE:", state, "time:", performance.now());
 
       // States where the loop should stop entirely (terminal / error states).
       if (state === "CAMERA_ERROR" || state === "NO_PROGRAM" || state === "FINISHED" || state === "DEBRIEFING") {
@@ -650,11 +614,8 @@ const startDetectionLoop = () => {
         state === "LOADING" ||
         state === "ANNOUNCING" ||
         state === "WARMUP" ||
-        state === "RESTING" ||
-        state === "RPE_INPUT" ||
-        state === "COOLDOWN"
+        state === "RESTING"
       ) {
-        dlog("[POSE DEBUG] skipping detection in state:", state);
         requestRef.current = requestAnimationFrame(detectFrame);
         return;
       }
@@ -666,13 +627,6 @@ const startDetectionLoop = () => {
         video.videoWidth === 0 ||
         video.videoHeight === 0
       ) {
-        dlog(
-          "[POSE DEBUG] video not ready:",
-          !!video,
-          video?.readyState,
-          video?.videoWidth,
-          video?.videoHeight
-        );
         requestRef.current = requestAnimationFrame(detectFrame);
         return;
       }
@@ -684,19 +638,8 @@ const startDetectionLoop = () => {
       }
       lastDetectionRef.current = now;
 
-      dlog(
-        "[POSE DEBUG] before detectForVideo",
-        "state:",
-        state,
-        "video:",
-        video.videoWidth,
-        video.videoHeight
-      );
-
       const { landmarker } = await getPoseRuntime();
       const results = landmarker.detectForVideo(video, now);
-
-      dlog("[POSE DEBUG] landmarks count:", results.landmarks?.length ?? 0);
 
       if (results.landmarks?.length) {
         setBodyDetected(true);
@@ -709,8 +652,6 @@ const startDetectionLoop = () => {
           recordingRef.current.frames.push(trimFrame(now, pose));
         }
 
-        dlog("[POSE DEBUG] nose:", pose[0]?.x, pose[0]?.y);
-
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext("2d");
 
@@ -721,20 +662,16 @@ const startDetectionLoop = () => {
           ) {
             canvas.width = video.videoWidth;
             canvas.height = video.videoHeight;
-            dlog("[POSE DEBUG] canvas resized:", canvas.width, canvas.height);
           }
 
           drawPose(ctx, pose, !!detectedErrorRef.current, canvas.width, canvas.height);
-          dlog("[POSE DEBUG] drawPose done");
         }
 
-        const [lw, rw, ls, rs] = [pose[15], pose[16], pose[11], pose[12]];
-        const handsUp = lw.y < ls.y && rw.y < rs.y;
-
-        dlog("[POSE DEBUG] handsUp:", handsUp, "state:", state);
+        const [leftWrist, rightWrist, leftShoulder, rightShoulder] =
+          [pose[15], pose[16], pose[11], pose[12]];
+        const handsUp = leftWrist.y < leftShoulder.y && rightWrist.y < rightShoulder.y;
 
         if (state === "WAITING_READY" && handsUp) {
-          dlog("[POSE DEBUG] transition WAITING_READY -> EXERCISE_INTRO");
           setSessionStateSync("EXERCISE_INTRO");
           requestRef.current = requestAnimationFrame(detectFrame);
           return;
@@ -745,8 +682,6 @@ const startDetectionLoop = () => {
           const exName = prog?.exercises[currentExIndexRef.current]?.name;
           const analyzeFn = exName ? EXERCISE_ANALYZERS[exName] : undefined;
 
-          dlog("[POSE DEBUG] in set, exercise:", exName);
-
           if (exName && analyzeFn) {
             const required = EXERCISE_REQUIRED_JOINTS[exName] ?? [];
             const hiddenJoints = required
@@ -754,7 +689,6 @@ const startDetectionLoop = () => {
               .map(([, name]) => name);
 
             if (hiddenJoints.length > 0) {
-              dlog("[POSE DEBUG] hidden joints:", hiddenJoints);
               setJointsWarning(
                 `${hiddenJoints.join(" & ")} not visible — step back so your full body is in frame`
               );
@@ -770,14 +704,6 @@ const startDetectionLoop = () => {
           if (analyzeFn) {
             const analysis = analyzeFn(pose, exerciseStateRef.current);
             const target = prog?.exercises[currentExIndexRef.current]?.reps ?? 10;
-
-            dlog("[POSE DEBUG] analysis:", {
-              reps: analysis.reps,
-              phase: analysis.phase,
-              feedback: analysis.feedback,
-              detectedError: analysis.detectedError,
-              target,
-            });
 
             // Always-on phase-transition log — rare, useful for tuning thresholds
             // ("down → up @ angle=152° rep=3"). One line per rep, not per frame.
@@ -804,7 +730,6 @@ const startDetectionLoop = () => {
               repTimestampsRef.current.push(Date.now());
 
               if (analysis.reps >= target) {
-                dlog("[POSE DEBUG] set complete");
                 // Defer the state change by one beat so React actually paints the
                 // final rep and the user hears it. Calling handleSetComplete() in
                 // the same synchronous block batches the transition into the same
@@ -845,11 +770,9 @@ const startDetectionLoop = () => {
                 // cancelled by the count, so it rides along in the same utterance.
                 if (analysis.feedback) cue += ` ${analysis.feedback}`;
 
-                dlog("[POSE DEBUG] speak cue:", cue);
                 speak(cue);
               }
             } else if (analysis.feedback && analysis.feedback !== lastFeedbackRef.current) {
-              dlog("[POSE DEBUG] speak feedback:", analysis.feedback);
               speak(analysis.feedback);
             }
 
@@ -868,7 +791,6 @@ const startDetectionLoop = () => {
         }
       } else {
         smoothedRef.current = null; // don't blend across a tracking gap
-        dlog("[POSE DEBUG] no landmarks");
 
         const canvas = canvasRef.current;
         const ctx = canvas?.getContext("2d");
@@ -911,7 +833,9 @@ const startDetectionLoop = () => {
   };
 
   detectFrame();
-};  // --- Check-in submit ---
+};
+
+  // --- Check-in submit ---
   const handleCheckinSubmit = async () => {
     setCheckinSubmitting(true);
     try {
@@ -923,29 +847,11 @@ const startDetectionLoop = () => {
   };
 
   // --- Helpers ---
-  const formatDuration = (s: number) => `${Math.floor(s / 60)}m ${s % 60}s`;
   const currentExercise = program?.exercises[currentExIndex];
   const totalReps = sessionLogs.reduce((sum, l) => sum + l.reps, 0);
 
   // --- CHECKIN screen (full-page, before camera) ---
   if (sessionState === "CHECKIN") {
-    const SliderRow = ({ label, value, onChange }: { label: string; value: number; onChange: (v: number) => void }) => (
-      <div className="space-y-2">
-        <div className="flex justify-between items-center">
-          <span className="text-slate-300 font-medium">{label}</span>
-          <span className="text-blue-400 font-bold text-lg w-6 text-center">{value}</span>
-        </div>
-        <input
-          type="range" min={1} max={5} step={1} value={value}
-          onChange={(e) => onChange(Number(e.target.value))}
-          className="w-full accent-blue-500 cursor-pointer"
-        />
-        <div className="flex justify-between text-xs text-slate-500">
-          <span>Poor</span><span>Excellent</span>
-        </div>
-      </div>
-    );
-
     return (
       <div className="min-h-screen bg-slate-900 text-white flex flex-col items-center justify-center p-6">
         <div className="w-full max-w-md space-y-6">
@@ -1155,35 +1061,6 @@ const startDetectionLoop = () => {
           );
         })()}
 
-        {/* RPE_INPUT — temporarily disabled; re-enable by restoring the block below
-        {sessionState === "RPE_INPUT" && (
-          <div className="absolute inset-0 bg-slate-900/90 backdrop-blur-sm flex flex-col items-center justify-center text-center p-8">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-widest mb-3">Rate of Perceived Exertion</p>
-            <h2 className="text-2xl font-bold text-white mb-2">How hard was that set?</h2>
-            <p className="text-slate-400 mb-8 text-sm">1 = super easy · 5 = all-out max effort</p>
-            <div className="flex gap-4">
-              {[1, 2, 3, 4, 5].map((n) => (
-                <button
-                  key={n}
-                  onClick={() => handleRPESelect(n)}
-                  className="w-16 h-16 rounded-2xl text-2xl font-bold transition-all hover:scale-110 active:scale-95"
-                  style={{
-                    background: `hsl(${120 - n * 22}, 70%, 45%)`,
-                    color: 'white',
-                    boxShadow: `0 4px 20px hsl(${120 - n * 22}, 70%, 30%)`,
-                  }}
-                >
-                  {n}
-                </button>
-              ))}
-            </div>
-            <div className="flex justify-between w-full max-w-xs mt-3 text-xs text-slate-500">
-              <span>Easy</span><span>Moderate</span><span>Max</span>
-            </div>
-          </div>
-        )}
-        */}
-
         {/* WAITING_READY */}
         {sessionState === "WAITING_READY" && (() => {
           const exName = programRef.current?.exercises[currentExIndexRef.current]?.name ?? "";
@@ -1285,11 +1162,6 @@ const startDetectionLoop = () => {
                         <span className="text-blue-400 font-bold block">
                           {log.reps}{log.targetReps ? ` / ${log.targetReps}` : ""} reps
                         </span>
-                        {log.rpe && (
-                          <span className="text-xs font-medium" style={{ color: `hsl(${120 - log.rpe * 22}, 70%, 60%)` }}>
-                            RPE {log.rpe}/5
-                          </span>
-                        )}
                         <span className="text-slate-500 text-xs block">{formatDuration(log.durationSeconds)}</span>
                       </div>
                     </div>

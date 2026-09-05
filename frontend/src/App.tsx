@@ -6,6 +6,7 @@ import { AuthView } from "./views/AuthView";
 import { DashboardView } from "./views/DashboardView";
 import { LiveSessionView } from "./views/LiveSessionView";
 import { ProfileView } from "./views/ProfileView";
+import { ProfileSummaryView } from "./views/ProfileSummaryView";
 import { ChatView } from "./views/ChatView";
 import { AnalyticsView } from "./views/AnalyticsView";
 import { ProgramBuilderView } from "./views/ProgramBuilderView";
@@ -51,10 +52,14 @@ const App = () => {
     displayName: string,
     weightKg?: number,
   ) => {
-    const { token, user } = await api.register(username, password, displayName, weightKg);
+    const { token, user } = await api.register(username, password, displayName);
     setToken(token);
     setStoredUser(user);
     setCurrentUser(user.username);
+    // Seed the body-weight log so the trend chart and the coach's weight tools
+    // have a starting point from day one. Non-blocking: a failure here must not
+    // block a successful signup.
+    if (weightKg) api.logWeight(weightKg).catch(() => {});
     setView("profile"); // Send new users straight to the intake form
   };
 
@@ -113,8 +118,20 @@ const App = () => {
       />
     );
 
+  // The intake form runs once. A saved goal is the marker that it was completed
+  // (it is required to submit), after which the coach is the only editor and
+  // this route shows a read-only summary instead.
+  // `isAnalyzing` keeps the form on screen while the first program generates —
+  // otherwise saving the intake swaps straight to the summary and the user
+  // loses the "building your program" feedback.
   if (view === "profile")
-    return (
+    return currentProfile?.goals && !isAnalyzing ? (
+      <ProfileSummaryView
+        profile={currentProfile}
+        onBack={() => setView("dashboard")}
+        onNavigateToChat={() => setView("chat")}
+      />
+    ) : (
       <ProfileView
         user={currentUser!}
         initialProfile={currentProfile}

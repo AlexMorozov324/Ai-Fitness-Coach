@@ -1,21 +1,11 @@
 import React, { useState } from "react";
 import { UserProfile } from "../types";
 
-const DAYS = ["Sunday","Monday","Tuesday","Wednesday","Thursday","Friday","Saturday"] as const;
-const DAY_SHORT: Record<string, string> = {
-  Sunday:"Sun", Monday:"Mon", Tuesday:"Tue", Wednesday:"Wed",
-  Thursday:"Thu", Friday:"Fri", Saturday:"Sat",
-};
 const GOALS = [
   { value: "Lose Fat",     subtitle: "Reduce body fat and improve definition" },
   { value: "Build Muscle", subtitle: "Increase strength and muscle mass" },
   { value: "Stay Fit",     subtitle: "Maintain general health and fitness" },
 ] as const;
-
-const parseTrainingDays = (raw: string | undefined): string[] => {
-  if (!raw) return [];
-  return raw.split(",").map(d => d.trim()).filter(d => (DAYS as readonly string[]).includes(d));
-};
 
 const parseGoal = (raw: string | undefined): string => {
   if (!raw) return "";
@@ -36,26 +26,16 @@ export const ProfileView = ({ user, initialProfile, onSave, onBack, isAnalyzing 
     displayName: user,
     age: "",
     weight: "",
-    fitnessLevel: "Beginner",
     medicalIssues: "",
-    availableEquipment: "Bodyweight only",
     goals: "",
     ...initialProfile
   });
 
-  const [selectedDays, setSelectedDays] = useState<string[]>(() => parseTrainingDays(initialProfile?.trainingDays));
   const [selectedGoal, setSelectedGoal] = useState<string>(() => parseGoal(initialProfile?.goals));
-  const [errors, setErrors] = useState<{ days?: string; goal?: string }>({});
+  const [errors, setErrors] = useState<{ goal?: string }>({});
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
-  };
-
-  const toggleDay = (day: string) => {
-    setSelectedDays(prev =>
-      prev.includes(day) ? prev.filter(d => d !== day) : [...prev, day]
-    );
-    setErrors(prev => ({ ...prev, days: undefined }));
   };
 
   const handleGoalSelect = (goal: string) => {
@@ -65,11 +45,8 @@ export const ProfileView = ({ user, initialProfile, onSave, onBack, isAnalyzing 
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const newErrors: { days?: string; goal?: string } = {};
-    if (selectedDays.length === 0) newErrors.days = "Please select at least one training day.";
-    if (!selectedGoal) newErrors.goal = "Please select a goal.";
-    if (newErrors.days || newErrors.goal) {
-      setErrors(newErrors);
+    if (!selectedGoal) {
+      setErrors({ goal: "Please select a goal." });
       return;
     }
     const fd = formData as UserProfile;
@@ -79,11 +56,7 @@ export const ProfileView = ({ user, initialProfile, onSave, onBack, isAnalyzing 
       age: fd.age || "",
       height: fd.height || "",
       weight: fd.weight || "",
-      fitnessLevel: fd.fitnessLevel || "Beginner",
       medicalIssues: fd.medicalIssues || "",
-      availableEquipment: fd.availableEquipment || "Bodyweight only",
-      timeCommitment: `${selectedDays.length} day${selectedDays.length !== 1 ? "s" : ""} a week`,
-      trainingDays: selectedDays.join(", "),
       goals: selectedGoal,
       lastAnalysisDate: initialProfile?.lastAnalysisDate || new Date().toISOString(),
       currentProgram: initialProfile?.currentProgram,
@@ -159,70 +132,9 @@ export const ProfileView = ({ user, initialProfile, onSave, onBack, isAnalyzing 
             </div>
           </div>
 
-          {/* Section 2: Fitness Profile */}
+          {/* Section 2: Goals & Health */}
           <div className="space-y-4 pt-4">
-            <h2 className="text-xl font-semibold text-blue-300 border-b border-slate-700 pb-2">2. Fitness Profile</h2>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-sm font-medium text-slate-300 mb-1">Experience Level</label>
-                <select
-                  name="fitnessLevel"
-                  value={formData.fitnessLevel}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 bg-slate-900 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 text-white"
-                >
-                  <option value="Beginner">Beginner (New to lifting)</option>
-                  <option value="Intermediate">Intermediate (1-3 years)</option>
-                  <option value="Advanced">Advanced (3+ years)</option>
-                </select>
-              </div>
-              <div>
-                <label className="block text-sm font-medium text-slate-300 mb-1">Available Equipment</label>
-                <select
-                  name="availableEquipment"
-                  value={formData.availableEquipment}
-                  onChange={handleChange}
-                  className="w-full px-4 py-2 bg-slate-900 border border-slate-600 rounded-lg focus:ring-2 focus:ring-blue-500 text-white"
-                >
-                  <option value="Bodyweight only">Bodyweight Only (No gear)</option>
-                  <option value="Dumbbells/Kettlebells">Dumbbells / Kettlebells</option>
-                  <option value="Full Gym">Full Gym Access</option>
-                </select>
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-slate-300 mb-2 flex items-center gap-2">
-                Training Days
-                <span className="text-xs bg-blue-500/20 text-blue-300 px-2 py-0.5 rounded uppercase tracking-wider">For Reminders</span>
-              </label>
-              <div className="flex gap-2 flex-wrap">
-                {DAYS.map((day) => (
-                  <button
-                    key={day}
-                    type="button"
-                    onClick={() => toggleDay(day)}
-                    className={`px-3 py-2 rounded-lg border font-medium text-sm transition-all ${
-                      selectedDays.includes(day)
-                        ? "bg-blue-600 border-blue-500 text-white"
-                        : "bg-slate-900 border-slate-600 text-slate-400 hover:border-slate-400"
-                    }`}
-                  >
-                    {DAY_SHORT[day]}
-                  </button>
-                ))}
-              </div>
-              {selectedDays.length > 0 && (
-                <p className="text-xs text-slate-400 mt-2">Selected: {selectedDays.join(", ")}</p>
-              )}
-              {errors.days && <p className="text-xs text-red-400 mt-1">{errors.days}</p>}
-              <p className="text-xs text-slate-500 mt-1">The Telegram bot will remind you if you haven't trained by 7 PM on these days.</p>
-            </div>
-          </div>
-
-          {/* Section 3: Goals & Health */}
-          <div className="space-y-4 pt-4">
-            <h2 className="text-xl font-semibold text-blue-300 border-b border-slate-700 pb-2">3. Goals & Health</h2>
+            <h2 className="text-xl font-semibold text-blue-300 border-b border-slate-700 pb-2">2. Goals & Health</h2>
 
             <div>
               <label className="block text-sm font-medium text-slate-300 mb-2">What is your main goal?</label>
@@ -262,9 +174,9 @@ export const ProfileView = ({ user, initialProfile, onSave, onBack, isAnalyzing 
             </div>
           </div>
 
-          {/* Section 4: Nutrition Targets (AI-calculated, read-only) */}
+          {/* Section 3: Nutrition Targets (AI-calculated, read-only) */}
           <div className="space-y-3 pt-4">
-            <h2 className="text-xl font-semibold text-blue-300 border-b border-slate-700 pb-2">4. Daily Nutrition Targets</h2>
+            <h2 className="text-xl font-semibold text-blue-300 border-b border-slate-700 pb-2">3. Daily Nutrition Targets</h2>
             {initialProfile?.dailyCalories ? (
               <>
                 <p className="text-xs text-slate-400">Automatically calculated by your AI coach based on your age, height, weight, goals, and current workout program. Updates whenever you save your profile.</p>

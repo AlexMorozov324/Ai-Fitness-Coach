@@ -2,6 +2,9 @@ import React, { useState, useEffect } from "react";
 import { api } from "../lib/api";
 import { getStoredUser } from "../lib/auth";
 import { AnalyticsData, NutritionLog, NutritionDay, MealPlan } from "../types";
+import { ALL_MUSCLE_GROUPS, colorFor } from "../lib/exercises";
+import { formatDuration } from "../lib/format";
+import { MacroTiles } from "../components/MacroTiles";
 import {
   LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, BarChart, Bar, Legend,
 } from "recharts";
@@ -9,16 +12,6 @@ import {
 interface Props {
   onBack: () => void;
 }
-
-const EXERCISE_COLORS: Record<string, string> = {
-  Squat: "#60a5fa",
-  PushUp: "#34d399",
-  ShoulderPress: "#f472b6",
-  Lunge: "#fb923c",
-  BicepCurl: "#a78bfa",
-  LateralRaise: "#facc15",
-  TricepDip: "#2dd4bf",
-};
 
 export const AnalyticsView = ({ onBack }: Props) => {
   const [data, setData] = useState<AnalyticsData | null>(null);
@@ -52,14 +45,18 @@ export const AnalyticsView = ({ onBack }: Props) => {
     api.getNutritionHistory().then(setNutritionHistory).catch(() => {});
   }, []);
 
+  const refreshNutrition = async () => {
+    const [meals, history] = await Promise.all([api.getNutrition(), api.getNutritionHistory()]);
+    setTodayMeals(meals);
+    setNutritionHistory(history);
+  };
+
   const handleLogMeal = async () => {
     if (!mealInput.trim()) return;
     setMealLogging(true);
     try {
       await api.logMeal(mealInput.trim());
-      const [meals, history] = await Promise.all([api.getNutrition(), api.getNutritionHistory()]);
-      setTodayMeals(meals);
-      setNutritionHistory(history);
+      await refreshNutrition();
       setMealInput("");
     } finally {
       setMealLogging(false);
@@ -81,9 +78,7 @@ export const AnalyticsView = ({ onBack }: Props) => {
 
   const handleDeleteMeal = async (id: number) => {
     await api.deleteMeal(id);
-    const [meals, history] = await Promise.all([api.getNutrition(), api.getNutritionHistory()]);
-    setTodayMeals(meals);
-    setNutritionHistory(history);
+    await refreshNutrition();
   };
 
   const todayTotals = todayMeals.reduce(
@@ -109,8 +104,6 @@ export const AnalyticsView = ({ onBack }: Props) => {
       setWeightSaving(false);
     }
   };
-
-  const formatDuration = (s: number) => `${Math.floor(s / 60)}m ${s % 60}s`;
 
   return (
     <div className="min-h-screen bg-slate-900 text-white">
@@ -153,7 +146,7 @@ export const AnalyticsView = ({ onBack }: Props) => {
               <div className="flex flex-wrap gap-3">
                 {Object.entries(data.personalBests).map(([name, reps]) => (
                   <div key={name} className="bg-slate-900 rounded-xl px-4 py-2 border border-slate-700 flex items-center gap-2">
-                    <span className="w-3 h-3 rounded-full" style={{ background: EXERCISE_COLORS[name] || "#94a3b8" }} />
+                    <span className="w-3 h-3 rounded-full" style={{ background: colorFor(name) }} />
                     <span className="text-slate-300">{name}</span>
                     <span className="font-bold text-white">{reps} reps</span>
                   </div>
@@ -172,7 +165,7 @@ export const AnalyticsView = ({ onBack }: Props) => {
                     key={name}
                     onClick={() => setActiveExercise(name)}
                     className={`px-3 py-1 rounded-full text-sm font-medium transition-all ${activeExercise === name ? "text-white" : "bg-slate-700 text-slate-400 hover:text-white"}`}
-                    style={activeExercise === name ? { background: EXERCISE_COLORS[name] || "#60a5fa" } : {}}
+                    style={activeExercise === name ? { background: colorFor(name) } : {}}
                   >
                     {name}
                   </button>
@@ -187,14 +180,14 @@ export const AnalyticsView = ({ onBack }: Props) => {
                     <Tooltip
                       contentStyle={{ background: "#1e293b", border: "1px solid #334155", borderRadius: 8 }}
                       labelStyle={{ color: "#94a3b8" }}
-                      itemStyle={{ color: EXERCISE_COLORS[activeExercise] || "#60a5fa" }}
+                      itemStyle={{ color: colorFor(activeExercise) }}
                     />
                     <Line
                       type="monotone"
                       dataKey="reps"
-                      stroke={EXERCISE_COLORS[activeExercise] || "#60a5fa"}
+                      stroke={colorFor(activeExercise)}
                       strokeWidth={2}
-                      dot={{ r: 4, fill: EXERCISE_COLORS[activeExercise] || "#60a5fa" }}
+                      dot={{ r: 4, fill: colorFor(activeExercise) }}
                       activeDot={{ r: 6 }}
                     />
                   </LineChart>
@@ -248,10 +241,9 @@ export const AnalyticsView = ({ onBack }: Props) => {
             <div className="bg-slate-800 rounded-2xl p-5 border border-slate-700">
               <h2 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-3">Muscles Trained This Week</h2>
               <div className="flex flex-wrap gap-2">
-                {Object.entries(data.weeklyMuscleGroups)
+                {(() => { const maxReps = Math.max(...Object.values(data.weeklyMuscleGroups)); return Object.entries(data.weeklyMuscleGroups)
                   .sort((a, b) => b[1] - a[1])
                   .map(([muscle, reps]) => {
-                    const maxReps = Math.max(...Object.values(data.weeklyMuscleGroups));
                     const intensity = reps / maxReps;
                     return (
                       <div
@@ -266,12 +258,11 @@ export const AnalyticsView = ({ onBack }: Props) => {
                         <div className="text-xs text-slate-400">{reps} reps</div>
                       </div>
                     );
-                  })}
+                  }); })()}
               </div>
               {/* Warn about untrained groups */}
               {(() => {
-                const allGroups = ['Quads', 'Glutes', 'Hamstrings', 'Chest', 'Shoulders', 'Triceps', 'Biceps'];
-                const untrained = allGroups.filter((g) => !data.weeklyMuscleGroups[g]);
+                const untrained = ALL_MUSCLE_GROUPS.filter((g) => !data.weeklyMuscleGroups[g]);
                 return untrained.length > 0 ? (
                   <p className="text-xs text-amber-400/80 mt-3">
                     Not trained this week: {untrained.join(', ')} — consider adding these to your next session.
@@ -287,18 +278,13 @@ export const AnalyticsView = ({ onBack }: Props) => {
 
             {/* Today's macro totals */}
             {todayMeals.length > 0 && (
-              <div className="grid grid-cols-4 gap-2 mb-4">
-                {[
-                  { label: "Calories", value: Math.round(todayTotals.calories), unit: "kcal", color: "text-amber-300" },
-                  { label: "Protein", value: Math.round(todayTotals.protein), unit: "g", color: "text-blue-300" },
-                  { label: "Carbs", value: Math.round(todayTotals.carbs), unit: "g", color: "text-green-300" },
-                  { label: "Fat", value: Math.round(todayTotals.fat), unit: "g", color: "text-pink-300" },
-                ].map(({ label, value, unit, color }) => (
-                  <div key={label} className="bg-slate-900 rounded-xl p-3 text-center border border-slate-700">
-                    <div className={`text-lg font-bold ${color}`}>{value}<span className="text-xs font-normal ml-0.5">{unit}</span></div>
-                    <div className="text-xs text-slate-500 mt-0.5">{label}</div>
-                  </div>
-                ))}
+              <div className="mb-4">
+                <MacroTiles
+                  calories={Math.round(todayTotals.calories)}
+                  proteinG={Math.round(todayTotals.protein)}
+                  carbsG={Math.round(todayTotals.carbs)}
+                  fatG={Math.round(todayTotals.fat)}
+                />
               </div>
             )}
 
@@ -392,18 +378,15 @@ export const AnalyticsView = ({ onBack }: Props) => {
                     </div>
                   ))}
                 </div>
-                <div className="grid grid-cols-4 gap-2 border-t border-slate-700 pt-3">
-                  {[
-                    { label: "Total", value: mealPlan.totalCalories, unit: "kcal", color: "text-amber-300" },
-                    { label: "Protein", value: mealPlan.totalProteinG, unit: "g", color: "text-blue-300" },
-                    { label: "Carbs", value: mealPlan.totalCarbsG, unit: "g", color: "text-green-300" },
-                    { label: "Fat", value: mealPlan.totalFatG, unit: "g", color: "text-pink-300" },
-                  ].map(({ label, value, unit, color }) => (
-                    <div key={label} className="text-center">
-                      <div className={`font-bold ${color}`}>{value}<span className="text-xs ml-0.5">{unit}</span></div>
-                      <div className="text-xs text-slate-500">{label}</div>
-                    </div>
-                  ))}
+                <div className="border-t border-slate-700 pt-3">
+                  <MacroTiles
+                    calories={mealPlan.totalCalories}
+                    proteinG={mealPlan.totalProteinG}
+                    carbsG={mealPlan.totalCarbsG}
+                    fatG={mealPlan.totalFatG}
+                    caloriesLabel="Total"
+                    size="sm"
+                  />
                 </div>
               </>
             )}

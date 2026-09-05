@@ -1,10 +1,7 @@
 import { useState } from "react";
 import { WorkoutProgram, UserProfile } from "../types";
 import { api } from "../lib/api";
-
-// Must stay in sync with EXERCISE_ANALYZERS in LiveSessionView.tsx — these are
-// the only exercises the camera can track.
-const AVAILABLE_EXERCISES = ["Squat", "PushUp", "ShoulderPress", "Lunge", "BicepCurl", "LateralRaise", "TricepDip"] as const;
+import { EXERCISE_NAMES } from "../lib/exercises";
 
 interface Props {
   profile: UserProfile | undefined;
@@ -17,14 +14,18 @@ const defaultExercise = () => ({
   sets: 3,
   reps: 10,
   restSeconds: 60,
-  coachNotes: "",
+  coachNotes: "",   // no field for it in the builder; kept so the saved shape stays valid
 });
 
 export const ProgramBuilderView = ({ profile, onSaved, onBack }: Props) => {
   const existing = profile?.currentProgram;
 
   const [workoutName, setWorkoutName] = useState(existing?.workoutName ?? "My Program");
-  const [warmup, setWarmup] = useState<string[]>(existing?.warmup ?? ["Arm Circles", "Hip Rotations"]);
+  // Warmup and coachNotes have no UI here any more, but they are still carried
+  // through on save: the builder loads whatever program is active, including
+  // AI-generated ones, and editing a rep count must not wipe the AI's warmup
+  // or its per-exercise form cues.
+  const [warmup] = useState<string[]>(existing?.warmup ?? []);
   const [exercises, setExercises] = useState(
     existing?.exercises?.length
       ? existing.exercises.map((e) => ({ ...e }))
@@ -39,12 +40,6 @@ export const ProgramBuilderView = ({ profile, onSaved, onBack }: Props) => {
 
   const addExercise = () => setExercises((prev) => [...prev, defaultExercise()]);
   const removeExercise = (i: number) => setExercises((prev) => prev.filter((_, idx) => idx !== i));
-
-  const updateWarmup = (i: number, value: string) => {
-    setWarmup((prev) => prev.map((w, idx) => idx === i ? value : w));
-  };
-  const addWarmup = () => setWarmup((prev) => [...prev, ""]);
-  const removeWarmup = (i: number) => setWarmup((prev) => prev.filter((_, idx) => idx !== i));
 
   const handleSave = async () => {
     if (!workoutName.trim()) { setError("Workout name is required."); return; }
@@ -108,28 +103,6 @@ export const ProgramBuilderView = ({ profile, onSaved, onBack }: Props) => {
           />
         </div>
 
-        {/* Warmup */}
-        <div className="bg-slate-800 rounded-2xl p-5 border border-slate-700">
-          <div className="flex justify-between items-center mb-3">
-            <h2 className="text-xs font-bold text-amber-400 uppercase tracking-wider">🔥 Warmup Exercises</h2>
-            <button onClick={addWarmup} className="text-xs bg-amber-600/30 hover:bg-amber-600/50 text-amber-300 px-3 py-1.5 rounded-lg transition-all">+ Add</button>
-          </div>
-          <div className="space-y-2">
-            {warmup.map((w, i) => (
-              <div key={i} className="flex gap-2">
-                <input
-                  value={w}
-                  onChange={(e) => updateWarmup(i, e.target.value)}
-                  className="flex-1 bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white outline-none focus:ring-2 focus:ring-amber-500 text-sm"
-                  placeholder="e.g. Arm Circles, Hip Rotations..."
-                />
-                <button onClick={() => removeWarmup(i)} className="text-slate-500 hover:text-red-400 px-2 transition-colors">✕</button>
-              </div>
-            ))}
-            {warmup.length === 0 && <p className="text-slate-500 text-sm">No warmup — click Add to include one.</p>}
-          </div>
-        </div>
-
         {/* Exercises */}
         <div className="space-y-4">
           <div className="flex justify-between items-center">
@@ -150,7 +123,7 @@ export const ProgramBuilderView = ({ profile, onSaved, onBack }: Props) => {
               <div className="mb-4">
                 <label className="block text-xs text-slate-500 mb-1.5">Exercise</label>
                 <div className="flex gap-2 flex-wrap">
-                  {AVAILABLE_EXERCISES.map((name) => (
+                  {EXERCISE_NAMES.map((name) => (
                     <button
                       key={name}
                       onClick={() => updateExercise(i, "name", name)}
@@ -163,7 +136,7 @@ export const ProgramBuilderView = ({ profile, onSaved, onBack }: Props) => {
               </div>
 
               {/* Sets / Reps / Rest */}
-              <div className="grid grid-cols-3 gap-3 mb-4">
+              <div className="grid grid-cols-3 gap-3">
                 {[
                   { label: "Sets", field: "sets", min: 1, max: 10 },
                   { label: "Reps", field: "reps", min: 1, max: 50 },
@@ -181,17 +154,6 @@ export const ProgramBuilderView = ({ profile, onSaved, onBack }: Props) => {
                     />
                   </div>
                 ))}
-              </div>
-
-              {/* Coach Notes */}
-              <div>
-                <label className="block text-xs text-slate-500 mb-1.5">Coach Notes</label>
-                <input
-                  value={ex.coachNotes}
-                  onChange={(e) => updateExercise(i, "coachNotes", e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-600 rounded-xl px-3 py-2 text-white placeholder-slate-600 outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-                  placeholder="e.g. Keep core tight, don't lock knees..."
-                />
               </div>
             </div>
           ))}

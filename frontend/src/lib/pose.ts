@@ -96,6 +96,26 @@ export type ExerciseState = {
   phaseStableFrames: number;
 };
 
+/**
+ * Builds an ExerciseAnalysis from the current state. `reps` and `phase` always
+ * come from the state machine — an analyzer never reports a count the state
+ * doesn't hold — so callers only pass what differs from a silent good frame.
+ */
+function analysis(
+  state: ExerciseState,
+  fields: Partial<Omit<ExerciseAnalysis, "reps" | "phase">> = {},
+): ExerciseAnalysis {
+  return {
+    reps: state.reps,
+    phase: state.phase,
+    detectedError: "",
+    feedback: "",
+    isGoodForm: true,
+    driverAngle: 0,
+    ...fields,
+  };
+}
+
 export function createExerciseState(): ExerciseState {
   return {
     reps: 0,
@@ -136,10 +156,7 @@ function latchFormFault(state: ExerciseState, msg: string) {
  */
 function wrongExercise(state: ExerciseState, cue: string, reject: string): ExerciseAnalysis {
   latchFormFault(state, reject);
-  return {
-    reps: state.reps, phase: state.phase, detectedError: "Wrong exercise",
-    feedback: cue, isGoodForm: false, driverAngle: 0,
-  };
+  return analysis(state, { detectedError: "Wrong exercise", feedback: cue, isGoodForm: false });
 }
 
 /**
@@ -478,10 +495,10 @@ export function analyzeSquat(pose: NormalizedLandmark[], state: ExerciseState): 
   // confidence) but it stays in frame between the hip and ankle, and MediaPipe still
   // estimates its position — which is exactly what the shoulder-over-knee check needs.
   if (!isVisible(hip) || !isVisible(ankle)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoUpright(shoulder, hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for squats", feedback: "Stand up straight facing sideways to start counting.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Stand upright for squats", feedback: "Stand up straight facing sideways to start counting.", isGoodForm: false });
   }
   // Side-view gate (hard enforce): the chest-over-knee check below only makes sense
   // in profile. When facing the camera the shoulders are wide apart relative to the
@@ -491,7 +508,7 @@ export function analyzeSquat(pose: NormalizedLandmark[], state: ExerciseState): 
   const torsoLen = Math.hypot(shoulder.x - hip.x, shoulder.y - hip.y);
   const sideView = torsoLen > 0 && shoulderWidth / torsoLen < SQUAT_SIDE_VIEW_MAX_RATIO;
   if (!sideView) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Turn to your side", feedback: "Stand sideways to the camera for squats.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Turn to your side", feedback: "Stand sideways to the camera for squats.", isGoodForm: false });
   }
 
   const kneeAngle = calculateAngle(hip, knee, ankle);
@@ -569,7 +586,7 @@ export function analyzeSquat(pose: NormalizedLandmark[], state: ExerciseState): 
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: kneeAngle };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: kneeAngle });
 }
 
 // --- 2. PUSHUP LOGIC ---
@@ -589,10 +606,10 @@ export function analyzePushUp(pose: NormalizedLandmark[], state: ExerciseState):
   const knee = useLeft ? leftKnee : rightKnee;
 
   if (!isVisible(shoulder) || !isVisible(elbow) || !isVisible(wrist) || !isVisible(hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoHorizontal(shoulder, hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Get into push-up position", feedback: "Lie down facing sideways to start counting.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Get into push-up position", feedback: "Lie down facing sideways to start counting.", isGoodForm: false });
   }
 
   const elbowAngle = calculateAngle(shoulder, elbow, wrist);
@@ -663,7 +680,7 @@ export function analyzePushUp(pose: NormalizedLandmark[], state: ExerciseState):
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: elbowAngle };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: elbowAngle });
 }
 
 // --- 3. SHOULDER PRESS LOGIC ---
@@ -686,10 +703,10 @@ export function analyzeShoulderPress(pose: NormalizedLandmark[], state: Exercise
   const hip = useLeft ? leftHip : rightHip;
 
   if (angles.length === 0 || !isVisible(hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoUpright(shoulder, hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for shoulder press", feedback: "Stand or sit upright facing the camera.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Stand upright for shoulder press", feedback: "Stand or sit upright facing the camera.", isGoodForm: false });
   }
 
   // Filmed from the side the far arm drops out, and the one arm left is both all we
@@ -762,7 +779,7 @@ export function analyzeShoulderPress(pose: NormalizedLandmark[], state: Exercise
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: elbowAngle };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: elbowAngle });
 }
 
 // --- 4. LUNGE LOGIC ---
@@ -788,10 +805,10 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
   const knee = useLeft ? leftKnee : rightKnee;
 
   if ((!leftTracked && !rightTracked) || !isVisible(shoulder)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoUpright(shoulder, hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for lunges", feedback: "Stand up straight facing sideways to start counting.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Stand upright for lunges", feedback: "Stand up straight facing sideways to start counting.", isGoodForm: false });
   }
 
   // Infinity for an untracked leg makes the min fall through to the leg we can actually
@@ -889,7 +906,7 @@ export function analyzeLunge(pose: NormalizedLandmark[], state: ExerciseState): 
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: kneeAngle };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: kneeAngle });
 }
 
 // --- 5. BICEP CURL LOGIC ---
@@ -903,10 +920,10 @@ export function analyzeBicepCurl(pose: NormalizedLandmark[], state: ExerciseStat
   const shoulder = pose[11 + torsoSide], hip = pose[23 + torsoSide];
 
   if (angles.length === 0 || !isVisible(hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoUpright(shoulder, hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for curls", feedback: "Stand upright facing the camera to start counting.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Stand upright for curls", feedback: "Stand upright facing the camera to start counting.", isGoodForm: false });
   }
   // At "up" (rest/extended) phase the arms should hang below the shoulders.
   // If they are all well above shoulder height at rest it's a press starting position,
@@ -1023,7 +1040,7 @@ export function analyzeBicepCurl(pose: NormalizedLandmark[], state: ExerciseStat
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: lagging };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: lagging });
 }
 
 // --- 6. LATERAL RAISE LOGIC ---
@@ -1039,10 +1056,10 @@ export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseS
   const shoulder = pose[11 + torsoSide], hip = pose[23 + torsoSide];
 
   if (angles.length === 0 || !isVisible(hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoUpright(shoulder, hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "Stand upright for lateral raises", feedback: "Stand upright facing the camera to start counting.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Stand upright for lateral raises", feedback: "Stand upright facing the camera to start counting.", isGoodForm: false });
   }
   // Lateral raises peak at shoulder height — wrists should never go well above the shoulders.
   // Shoulder press drives wrists clearly overhead; rejecting that here separates the two exercises.
@@ -1106,7 +1123,7 @@ export function analyzeLateralRaise(pose: NormalizedLandmark[], state: ExerciseS
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: lagging };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: lagging });
 }
 
 // --- 7. TRICEP DIP LOGIC ---
@@ -1123,11 +1140,11 @@ export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseStat
   const shoulder = pose[11 + torsoSide], hip = pose[23 + torsoSide];
 
   if (angles.length === 0 || !isVisible(hip)) {
-    return { reps: state.reps, phase: state.phase, detectedError: "", feedback: "", isGoodForm: true, driverAngle: 0 };
+    return analysis(state);
   }
   if (!isTorsoUpright(shoulder, hip)) {
     voidAttempt(state);
-    return { reps: state.reps, phase: state.phase, detectedError: "Sit upright for dips", feedback: "Sit at the edge of your chair facing sideways.", isGoodForm: false, driverAngle: 0 };
+    return analysis(state, { detectedError: "Sit upright for dips", feedback: "Sit at the edge of your chair facing sideways.", isGoodForm: false });
   }
   // Wrists must be below the shoulders — hands on surface, body held above.
   // This rejects shoulder press (wrists go overhead, wrist.y < shoulder.y).
@@ -1215,7 +1232,7 @@ export function analyzeTricepDip(pose: NormalizedLandmark[], state: ExerciseStat
     state.phaseStableFrames = 0;
   }
 
-  return { reps: state.reps, phase: state.phase, detectedError, feedback, isGoodForm, driverAngle: elbowAngle };
+  return analysis(state, { detectedError, feedback, isGoodForm, driverAngle: elbowAngle });
 }
 
 // Exercise → analyzer function lookup (no silent fallback). Lives here rather than

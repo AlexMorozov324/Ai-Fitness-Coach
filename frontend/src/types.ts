@@ -5,7 +5,6 @@ export interface ExerciseLog {
   feedback: string[];
   setNumber?: number;   // which set this log represents (1-indexed)
   targetReps?: number;  // target reps for this set from the program
-  rpe?: number;         // Rate of Perceived Exertion 1–5
 }
 
 export interface WorkoutSession {
@@ -30,7 +29,6 @@ export interface WorkoutProgram {
   workoutName: string;
   warmup: string[];
   exercises: ProgramExercise[];
-  cooldown?: string[]; // optional override; auto-generated from muscle groups if absent
 }
 
 // --- User Profile ---
@@ -54,10 +52,6 @@ export interface UserProfile {
   currentProgram?: WorkoutProgram;
 
   lastAnalysisDate: string;
-
-  // Telegram integration
-  telegramLinked?: boolean;
-  telegramBotUsername?: string;
 
   // Extended fields (from backend)
   aiNotes?: string;

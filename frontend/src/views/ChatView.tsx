@@ -15,6 +15,9 @@ interface Message {
   text: string;
 }
 
+// How many past turns to send as context. The backend caps this too.
+const MAX_CHAT_TURNS = 12;
+
 function linkifyPlainUrls(text: string) {
   const tokens = text.split(/(\s+)/);
   return tokens
@@ -39,13 +42,26 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
   const [input, setInput] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [lastError, setLastError] = useState<string>("");
+  const [clearing, setClearing] = useState(false);
+  const [confirmingClear, setConfirmingClear] = useState(false);
+
+  // Non-null only while a reply is in flight — the Stop button aborts through it.
+  const inFlightRef = useRef<AbortController | null>(null);
+  // Server-side name for the reply being generated, so Stop can cancel it there too.
+  const turnIdRef = useRef<string | null>(null);
+
+  // Lets the unmount cleanup call the latest stopCurrentTurn without re-running.
+  const stopCurrentTurnRef = useRef<() => void>(() => {});
 
   const scrollRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     scrollRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [messages, isLoading]);
 
-  // Load web-only chat history from DB on mount
+  // Leaving the chat stops any reply still being generated.
+  useEffect(() => () => { stopCurrentTurnRef.current(); }, []);
+
+  // Load chat history from the DB on mount
   useEffect(() => {
     api.getChatHistory()
       .then((history) => {
@@ -53,11 +69,6 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
       })
       .catch(() => { /* keep welcome message on error */ });
   }, []);
-
-  const reloadHistory = async () => {
-    const history = await api.getChatHistory();
-    if (history.length > 0) setMessages(history as Message[]);
-  };
 
   const handleSend = async () => {
     if (!input.trim() || isLoading) return;
@@ -69,28 +80,35 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
     setInput("");
     setIsLoading(true);
 
-    try {
-      const MAX_CHAT_TURNS = 12;
-      // Prefer DB history as context; fall back to the locally rendered
-      // messages if that call fails so one flaky request doesn't kill the send.
-      let history: Message[];
-      try {
-        const dbHistory = await api.getChatHistory();
-        history = (dbHistory as Message[]).slice(-MAX_CHAT_TURNS);
-      } catch {
-        history = messages.slice(-MAX_CHAT_TURNS);
-      }
+    const controller = new AbortController();
+    const turnId = crypto.randomUUID();
+    inFlightRef.current = controller;
+    turnIdRef.current = turnId;
 
-      const { reply, savedProgram } = await api.chat(userMsg, history, userProfile, sessions);
+    try {
+      // Rendered messages ARE the history — the backend persists both sides of
+      // every turn, so re-fetching would only return what is already on screen.
+      const history = messages.slice(-MAX_CHAT_TURNS);
+      const { reply, savedProgram } = await api.chat(
+        userMsg,
+        history,
+        userProfile,
+        sessions,
+        turnId,
+        controller.signal,
+      );
       if (savedProgram) onProgramSaved(savedProgram);
-      // Reload from DB so Telegram messages and web messages are all in order.
-      // If the reload itself fails, still show the reply we already have.
-      try {
-        await reloadHistory();
-      } catch {
-        setMessages((prev) => [...prev, { role: "model", text: reply }]);
-      }
+      setMessages((prev) => [...prev, { role: "model", text: reply }]);
     } catch (error: unknown) {
+      // Cancelled on purpose: take the message back off the transcript and put
+      // it in the input box so it can be edited and re-sent. The backend never
+      // saved it, so this is the whole cleanup. Checking the controller rather
+      // than the error's shape — fetch reports aborts inconsistently.
+      if (controller.signal.aborted) {
+        setMessages((prev) => prev.slice(0, -1));
+        setInput(userMsg);
+        return;
+      }
       const msg = error instanceof Error ? error.message : "Unknown error";
       console.error(error);
       setLastError(msg);
@@ -99,9 +117,49 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
         { role: "model", text: "Sorry — I couldn't reach the AI right now. Please try again." },
       ]);
     } finally {
+      inFlightRef.current = null;
+      turnIdRef.current = null;
       setIsLoading(false);
     }
   };
+
+  /**
+   * Stop the reply being generated. Tell the server first — that is what
+   * actually stops the agent — then abort locally so the UI reacts at once.
+   */
+  const stopCurrentTurn = () => {
+    const turnId = turnIdRef.current;
+    if (turnId) api.cancelChat(turnId).catch(() => {});
+    inFlightRef.current?.abort();
+  };
+
+  /**
+   * Deletes the conversation for good — on the server as well as on screen.
+   * Clearing the view alone looked broken: the history reloads from the DB on
+   * every visit, so the messages came straight back.
+   */
+  const handleClear = async () => {
+    // Two-step inline confirm rather than window.confirm: a native dialog
+    // freezes the whole page and can't be styled.
+    if (!confirmingClear) {
+      setConfirmingClear(true);
+      return;
+    }
+    setConfirmingClear(false);
+    setClearing(true);
+    try {
+      await api.clearChatHistory();
+      setMessages([welcomeMessage]);
+      setLastError("");
+      setInput("");
+    } catch (error: unknown) {
+      setLastError(error instanceof Error ? error.message : "Could not clear the conversation.");
+    } finally {
+      setClearing(false);
+    }
+  };
+
+  stopCurrentTurnRef.current = stopCurrentTurn;
 
   return (
     <div className="flex flex-col h-screen bg-slate-900 text-white">
@@ -113,7 +171,32 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
           &larr; Back to Dashboard
         </button>
         <h1 className="font-bold text-lg text-blue-400">Coach AI</h1>
-        <div className="w-8"></div>
+        {confirmingClear ? (
+          <div className="flex items-center gap-2">
+            <span className="text-xs text-slate-400 hidden sm:inline">Delete this conversation?</span>
+            <button
+              onClick={handleClear}
+              className="text-sm bg-red-600 hover:bg-red-500 text-white font-bold px-3 py-1.5 rounded-lg transition-colors"
+            >
+              Delete
+            </button>
+            <button
+              onClick={() => setConfirmingClear(false)}
+              className="text-sm text-slate-400 hover:text-white font-medium transition-colors"
+            >
+              Cancel
+            </button>
+          </div>
+        ) : (
+          <button
+            onClick={handleClear}
+            disabled={isLoading || clearing || messages.length <= 1}
+            title="Delete this conversation"
+            className="text-sm text-slate-400 hover:text-white font-medium transition-colors disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:text-slate-400"
+          >
+            {clearing ? "Clearing…" : "Clear chat"}
+          </button>
+        )}
       </header>
 
       {lastError && (
@@ -188,13 +271,22 @@ export const ChatView = ({ userProfile, sessions, onBack, onProgramSaved }: Chat
             className="flex-1 bg-slate-900 border border-slate-600 rounded-xl px-5 py-4 focus:ring-2 focus:ring-blue-500 outline-none text-white text-lg placeholder-slate-500 transition-all"
             disabled={isLoading}
           />
-          <button
-            onClick={handleSend}
-            disabled={isLoading}
-            className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-8 rounded-xl transition-all shadow-lg hover:shadow-blue-500/20 disabled:opacity-50 disabled:cursor-not-allowed text-lg"
-          >
-            Send
-          </button>
+          {isLoading ? (
+            <button
+              onClick={stopCurrentTurn}
+              title="Stop this reply — the coach drops the request"
+              className="bg-red-600 hover:bg-red-500 text-white font-bold px-8 rounded-xl transition-all shadow-lg hover:shadow-red-500/20 text-lg"
+            >
+              ■ Stop
+            </button>
+          ) : (
+            <button
+              onClick={handleSend}
+              className="bg-blue-600 hover:bg-blue-500 text-white font-bold px-8 rounded-xl transition-all shadow-lg hover:shadow-blue-500/20 text-lg"
+            >
+              Send
+            </button>
+          )}
         </div>
       </div>
     </div>

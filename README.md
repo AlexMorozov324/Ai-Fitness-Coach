@@ -3,8 +3,8 @@
 An autonomous AI fitness coach that watches you work out through your webcam. It **counts your reps
 and critiques your form in real time** using on-device pose estimation, speaks coaching cues aloud,
 and pairs that with a **LangGraph agent** that knows your entire training history — generating
-programs, auto-adjusting them after every session, tracking nutrition, body weight and daily
-readiness, and reaching out proactively over Telegram.
+programs, auto-adjusting them after every session, and tracking nutrition, body weight and daily
+readiness.
 
 Rather than just logging reps, it evaluates *how* you are moving: it rejects cheated reps and says
 why they didn't count, detects fatigue and unsafe technique, and adapts the next workout to the
@@ -36,8 +36,6 @@ level you actually trained at.
   full-day meal-plan generation.
 - **Analytics** — streaks, personal bests, reps over time, body-weight trend, muscles trained this
   week.
-- **Telegram bot** *(optional)* — account linking, `/program` `/checkin` `/debrief` `/weight`
-  `/log` `/nutrition`, free-text and Whisper voice chat, plus 10 cron-based proactive coaching jobs.
 
 ---
 
@@ -50,7 +48,7 @@ level you actually trained at.
 | Voice | Web Speech API (`speechSynthesis`) — Chrome/Edge |
 | Backend | Node.js, Express 4, TypeScript (strict) |
 | Database | SQLite via better-sqlite3 (single file) |
-| AI | OpenAI `gpt-5-nano`; LangGraph `createReactAgent` for the web coach; OpenAI function-calling for Telegram; Whisper for voice notes |
+| AI | OpenAI `gpt-5-nano`; LangGraph `createReactAgent` with 15 DB-backed tools |
 | Testing | Vitest — backend unit/contract tests, frontend pose-analyzer tests, opt-in live LLM evals |
 
 ---
@@ -75,11 +73,10 @@ flowchart TB
         AG["LangGraph ReAct agent<br/>15 DB-backed tools"]
         AI["aiService<br/>programs · debriefs · macros"]
         AR["autoRegulate<br/>deterministic, no AI"]
-        TG["Telegram bot<br/>+ 10 cron jobs (optional)"]
     end
 
     DB[("SQLite<br/>gym_trainer.db")]
-    OA["OpenAI API<br/>gpt-5-nano · Whisper"]
+    OA["OpenAI API<br/>gpt-5-nano"]
 
     UI -->|"REST /api · JWT"| R
     R --> AG --> DB
@@ -87,8 +84,6 @@ flowchart TB
     R --> AR --> DB
     R --> DB
     AG --> OA
-    TG --> AI
-    TG --> DB
 ```
 
 Rep counts and summaries are the only things that cross the network boundary — the video frames
@@ -165,8 +160,6 @@ Edit `.env` and set at minimum:
 OPENAI_API_KEY=sk-...              # required for all AI features
 JWT_SECRET=any-long-random-string  # 32+ characters
 ```
-
-`TELEGRAM_BOT_TOKEN` is optional — without it the app runs fully, just without the Telegram bot.
 
 ### Running
 
@@ -262,8 +255,7 @@ npm-workspaces monorepo:
 │   └── src/
 │       ├── routes/            10 Express routers under /api
 │       ├── services/          coachAgent (LangGraph), agentTools (15 tools),
-│       │                      aiService, autoRegulate, muscleGroups,
-│       │                      telegram, proactive
+│       │                      aiService, analytics, autoRegulate, exercises
 │       ├── prompts/           system prompts as .txt — never hardcoded
 │       ├── middleware/        auth (JWT), asyncHandler, errorHandler
 │       └── db/                schema.sql + better-sqlite3 client
@@ -286,8 +278,6 @@ npm-workspaces monorepo:
   program generation, chat, debriefs and macro estimation fail with clear error messages.
 - **Threshold calibration** — thresholds were tuned on live webcam testing. Unusual body proportions
   or extreme camera angles may need tuning in `EXERCISE_CONFIG` (`frontend/src/lib/pose.ts`).
-- **Telegram dependency advisories** — `node-telegram-bot-api`'s legacy `request` chain has known
-  advisories with no non-breaking fix. The bot only talks to Telegram's own API.
 
 ## Troubleshooting
 

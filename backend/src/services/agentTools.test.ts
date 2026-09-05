@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import type Database from 'better-sqlite3';
-import { buildTools, EXERCISE_ENUM } from './agentTools';
+import { buildTools } from './agentTools';
+import { EXERCISE_ENUM } from './exercises';
 import { freshTestDb, seedUser, seedSession } from '../test/helpers/testDb';
 
 // These tests call the LangChain tool objects directly — the same objects the

@@ -14,8 +14,6 @@ import { nutritionRouter } from './routes/nutrition';
 import { programsRouter } from './routes/programs';
 import { errorHandler } from './middleware/errorHandler';
 import { initDb } from './db/client';
-import { startTelegramBot } from './services/telegram';
-import { startProactiveService } from './services/proactive';
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
@@ -26,8 +24,6 @@ app.use(cors({ origin: 'http://localhost:3000' }));
 app.use(express.json());
 
 initDb();
-const bot = startTelegramBot();
-if (bot) startProactiveService(bot);
 
 app.use('/api/auth', authRouter);
 app.use('/api/profile', profileRouter);

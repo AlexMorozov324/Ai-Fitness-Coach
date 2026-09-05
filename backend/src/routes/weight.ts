@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
 import { getDb } from '../db/client';
+import { recordWeight, today } from '../util';
 
 export const weightRouter = Router();
 weightRouter.use(authMiddleware);
@@ -21,16 +22,8 @@ weightRouter.post('/', (req: AuthRequest, res: Response) => {
     return;
   }
 
-  const db = getDb();
-  const day = (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date))
-    ? date
-    : new Date().toISOString().slice(0, 10);
-
-  db.prepare(`
-    INSERT INTO body_weight_logs (user_id, date, weight_kg)
-    VALUES (?, ?, ?)
-    ON CONFLICT(user_id, date) DO UPDATE SET weight_kg = excluded.weight_kg
-  `).run(req.user!.userId, day, weightKg);
+  const day = (typeof date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(date)) ? date : today();
+  recordWeight(req.user!.userId, weightKg, day);
 
   res.json({ success: true });
 });

@@ -5,7 +5,6 @@ export interface ExerciseLog {
   feedback: string[];
   setNumber?: number;
   targetReps?: number;
-  rpe?: number; // Rate of Perceived Exertion 1–5
 }
 
 export interface WorkoutSession {
@@ -45,4 +44,18 @@ export interface UserProfile {
   goals: string;
   currentProgram?: WorkoutProgram;
   lastAnalysisDate: string;
+}
+
+/**
+ * A profile row joined with its user row — every column the app reads.
+ * `UserProfile` is the subset the frontend and the AI prompts care about;
+ * these extras are stored per user but not part of the intake form.
+ */
+export interface FullProfile extends UserProfile {
+  aiNotes?: string;
+  dailyCalories?: number;
+  dailyProteinG?: number;
+  dailyCarbsG?: number;
+  dailyFatG?: number;
+  programStartDate?: string;
 }

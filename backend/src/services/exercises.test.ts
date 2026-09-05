@@ -1,6 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { MUSCLE_GROUPS } from './muscleGroups';
-import { EXERCISE_ENUM } from './agentTools';
+import { MUSCLE_GROUPS, EXERCISE_ENUM } from './exercises';
 
 // Drift guard: this caught a real bug — TricepDip was added to the exercise
 // enum but never to the analytics muscle-group map, so dip reps silently

@@ -1,23 +1,12 @@
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
-import OpenAI from 'openai';
 import { getDb } from '../db/client';
 import { autoRegulate } from './autoRegulate';
-import { calculateNutritionTargets } from './aiService';
-import { MUSCLE_GROUPS } from './muscleGroups';
+import { estimateMealMacros, recalcNutritionTargets } from './aiService';
+import { computeAnalytics } from './analytics';
+import { EXERCISE_ENUM } from './exercises';
+import { latestLoggedWeight, parseWeightKg, recordWeight, requireProfile, rowToSession, today } from '../util';
 import { WorkoutProgram, WorkoutSession, UserProfile } from '../types';
-
-// Exported so tests can assert this stays in sync with the camera-trackable
-// exercise set (frontend EXERCISE_ANALYZERS in LiveSessionView.tsx / pose.ts).
-export const EXERCISE_ENUM = [
-  'Squat',
-  'PushUp',
-  'ShoulderPress',
-  'Lunge',
-  'BicepCurl',
-  'LateralRaise',
-  'TricepDip',
-] as const;
 
 const programExerciseSchema = z.object({
   name: z.enum(EXERCISE_ENUM).describe(
@@ -29,57 +18,11 @@ const programExerciseSchema = z.object({
   coachNotes: z.string().describe('Short coaching cue for this exercise.'),
 });
 
-
 export interface ToolBundle {
   // LangGraph's createReactAgent accepts any structured tool; loose type avoids deep generic noise.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   tools: any[];
   getSavedProgram: () => WorkoutProgram | undefined;
-}
-
-const today = (): string => new Date().toISOString().slice(0, 10);
-
-function loadProfile(userId: number): UserProfile & {
-  aiNotes?: string;
-  trainingDays?: string;
-  dailyCalories?: number;
-  dailyProteinG?: number;
-  dailyCarbsG?: number;
-  dailyFatG?: number;
-  programStartDate?: string;
-} {
-  const db = getDb();
-  const row = db.prepare('SELECT * FROM profiles WHERE user_id = ?').get(userId) as
-    | Record<string, unknown>
-    | undefined;
-  const user = db
-    .prepare('SELECT username, display_name FROM users WHERE id = ?')
-    .get(userId) as { username: string; display_name: string } | undefined;
-  if (!row || !user) throw new Error('Profile not found');
-
-  return {
-    userId: user.username,
-    displayName: user.display_name,
-    age: (row.age as string) || '',
-    height: (row.height as string) || '',
-    weight: (row.weight as string) || '',
-    fitnessLevel: (row.fitness_level as string) || 'Beginner',
-    medicalIssues: (row.medical_issues as string) || '',
-    availableEquipment: (row.available_equipment as string) || 'Bodyweight only',
-    timeCommitment: (row.time_commitment as string) || '',
-    goals: (row.goals as string) || '',
-    currentProgram: row.current_program
-      ? (JSON.parse(row.current_program as string) as WorkoutProgram)
-      : undefined,
-    lastAnalysisDate: (row.last_analysis_date as string) || new Date().toISOString(),
-    aiNotes: (row.ai_notes as string) || '',
-    trainingDays: (row.training_days as string) || '',
-    dailyCalories: (row.daily_calories as number) || undefined,
-    dailyProteinG: (row.daily_protein_g as number) || undefined,
-    dailyCarbsG: (row.daily_carbs_g as number) || undefined,
-    dailyFatG: (row.daily_fat_g as number) || undefined,
-    programStartDate: (row.program_start_date as string) || undefined,
-  };
 }
 
 export function buildTools(userId: number): ToolBundle {
@@ -90,29 +33,15 @@ export function buildTools(userId: number): ToolBundle {
 
   const get_user_profile = tool(
     async () => {
-      const p = loadProfile(userId);
+      const profile = requireProfile(userId);
+      const { dailyCalories, dailyProteinG, dailyCarbsG, dailyFatG, userId: _username, ...rest } = profile;
       return JSON.stringify({
-        displayName: p.displayName,
-        age: p.age,
-        height: p.height,
-        weight: p.weight,
-        fitnessLevel: p.fitnessLevel,
-        medicalIssues: p.medicalIssues,
-        availableEquipment: p.availableEquipment,
-        timeCommitment: p.timeCommitment,
-        trainingDays: p.trainingDays,
-        goals: p.goals,
-        aiNotes: p.aiNotes,
-        currentProgram: p.currentProgram ?? null,
-        nutritionTargets: p.dailyCalories
-          ? {
-              calories: p.dailyCalories,
-              proteinG: p.dailyProteinG,
-              carbsG: p.dailyCarbsG,
-              fatG: p.dailyFatG,
-            }
+        ...rest,
+        currentProgram: profile.currentProgram ?? null,
+        programStartDate: profile.programStartDate ?? null,
+        nutritionTargets: dailyCalories
+          ? { calories: dailyCalories, proteinG: dailyProteinG, carbsG: dailyCarbsG, fatG: dailyFatG }
           : null,
-        programStartDate: p.programStartDate ?? null,
       });
     },
     {
@@ -196,7 +125,7 @@ export function buildTools(userId: number): ToolBundle {
 
   const get_nutrition_history = tool(
     async ({ days }: { days: number }) => {
-      const safe = Math.max(1, Math.min(30, Math.round(days)));
+      const cappedDays = Math.max(1, Math.min(30, Math.round(days)));
       const rows = db
         .prepare(
           `SELECT date,
@@ -209,8 +138,8 @@ export function buildTools(userId: number): ToolBundle {
            GROUP BY date
            ORDER BY date ASC`,
         )
-        .all(userId, safe);
-      return JSON.stringify({ days: safe, rows });
+        .all(userId, cappedDays);
+      return JSON.stringify({ days: cappedDays, rows });
     },
     {
       name: 'get_nutrition_history',
@@ -224,12 +153,12 @@ export function buildTools(userId: number): ToolBundle {
 
   const get_recent_sessions = tool(
     async ({ limit }: { limit: number }) => {
-      const safe = Math.max(1, Math.min(10, Math.round(limit)));
+      const cappedLimit = Math.max(1, Math.min(10, Math.round(limit)));
       const rows = db
         .prepare(
           'SELECT id, date, total_duration_seconds, program_name, exercises FROM workout_sessions WHERE user_id = ? ORDER BY date DESC LIMIT ?',
         )
-        .all(userId, safe) as Array<{
+        .all(userId, cappedLimit) as Array<{
         id: string;
         date: string;
         total_duration_seconds: number;
@@ -257,66 +186,9 @@ export function buildTools(userId: number): ToolBundle {
 
   const get_analytics = tool(
     async () => {
-      const rows = db
-        .prepare('SELECT date, exercises FROM workout_sessions WHERE user_id = ? ORDER BY date ASC')
-        .all(userId) as Array<{ date: string; exercises: string }>;
-      const sessions = rows.map((r) => ({
-        date: r.date,
-        exercises: JSON.parse(r.exercises || '[]') as Array<{ name: string; reps: number }>,
-      }));
-
-      // Streak
-      const sessionDays = [...new Set(sessions.map((s) => s.date.slice(0, 10)))].sort();
-      let streak = 0;
-      const t = today();
-      const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-      if (sessionDays.length > 0) {
-        let check = sessionDays.includes(t) ? t : sessionDays.includes(yesterday) ? yesterday : null;
-        if (check) {
-          streak = 1;
-          let prev = new Date(check);
-          while (true) {
-            prev.setDate(prev.getDate() - 1);
-            const prevStr = prev.toISOString().slice(0, 10);
-            if (sessionDays.includes(prevStr)) streak++;
-            else break;
-          }
-        }
-      }
-
-      // Personal bests
-      const personalBests: Record<string, number> = {};
-      for (const s of sessions) {
-        for (const e of s.exercises) {
-          if (!personalBests[e.name] || e.reps > personalBests[e.name]) {
-            personalBests[e.name] = e.reps;
-          }
-        }
-      }
-
-      // Weekly muscle groups
-      const now = new Date();
-      const dayOfWeek = now.getDay();
-      const monday = new Date(now);
-      monday.setDate(now.getDate() - (dayOfWeek === 0 ? 6 : dayOfWeek - 1));
-      monday.setHours(0, 0, 0, 0);
-      const mondayStr = monday.toISOString().slice(0, 10);
-      const weeklyMuscleGroups: Record<string, number> = {};
-      for (const s of sessions) {
-        if (s.date.slice(0, 10) < mondayStr) continue;
-        for (const e of s.exercises) {
-          for (const m of MUSCLE_GROUPS[e.name] ?? []) {
-            weeklyMuscleGroups[m] = (weeklyMuscleGroups[m] ?? 0) + e.reps;
-          }
-        }
-      }
-
-      return JSON.stringify({
-        totalSessions: sessions.length,
-        currentStreak: streak,
-        personalBests,
-        weeklyMuscleGroups,
-      });
+      const { totalSessions, currentStreak, personalBests, weeklyMuscleGroups } =
+        computeAnalytics(userId);
+      return JSON.stringify({ totalSessions, currentStreak, personalBests, weeklyMuscleGroups });
     },
     {
       name: 'get_analytics',
@@ -425,35 +297,10 @@ export function buildTools(userId: number): ToolBundle {
       carbsG?: number;
       fatG?: number;
     }) => {
-      let cal: number | null = calories ?? null;
-      let pro: number | null = proteinG ?? null;
-      let carb: number | null = carbsG ?? null;
-      let fat: number | null = fatG ?? null;
-
-      if (cal == null) {
-        try {
-          const ai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
-          const resp = await ai.chat.completions.create({
-            model: 'gpt-5-nano',
-            messages: [
-              {
-                role: 'system',
-                content:
-                  'You are a nutrition expert. Estimate macros for a meal description. Return ONLY valid JSON with keys: calories, protein_g, carbs_g, fat_g (all numbers).',
-              },
-              { role: 'user', content: `Meal: ${mealDescription}` },
-            ],
-            response_format: { type: 'json_object' },
-          });
-          const parsed = JSON.parse(resp.choices[0]?.message?.content || '{}');
-          cal = parsed.calories ?? null;
-          pro = parsed.protein_g ?? null;
-          carb = parsed.carbs_g ?? null;
-          fat = parsed.fat_g ?? null;
-        } catch {
-          /* log without macros */
-        }
-      }
+      const macros =
+        calories == null
+          ? await estimateMealMacros(mealDescription)
+          : { calories, proteinG: proteinG ?? null, carbsG: carbsG ?? null, fatG: fatG ?? null };
 
       const day = date || today();
       const result = db
@@ -461,17 +308,17 @@ export function buildTools(userId: number): ToolBundle {
           `INSERT INTO nutrition_logs (user_id, date, meal_description, calories, protein_g, carbs_g, fat_g)
            VALUES (?, ?, ?, ?, ?, ?, ?)`,
         )
-        .run(userId, day, mealDescription, cal, pro, carb, fat);
+        .run(userId, day, mealDescription, macros.calories, macros.proteinG, macros.carbsG, macros.fatG);
 
       return JSON.stringify({
         success: true,
         id: result.lastInsertRowid,
         date: day,
         meal: mealDescription,
-        calories: cal,
-        protein_g: pro,
-        carbs_g: carb,
-        fat_g: fat,
+        calories: macros.calories,
+        protein_g: macros.proteinG,
+        carbs_g: macros.carbsG,
+        fat_g: macros.fatG,
       });
     },
     {
@@ -510,21 +357,49 @@ export function buildTools(userId: number): ToolBundle {
   );
 
   const log_weight = tool(
-    async ({ weightKg, date }: { weightKg: number; date?: string }) => {
+    async ({ weightKg, deltaKg, date }: { weightKg?: number; deltaKg?: number; date?: string }) => {
       const day = date || today();
-      db.prepare(
-        `INSERT INTO body_weight_logs (user_id, date, weight_kg)
-         VALUES (?, ?, ?)
-         ON CONFLICT(user_id, date) DO UPDATE SET weight_kg = excluded.weight_kg`,
-      ).run(userId, day, weightKg);
-      return JSON.stringify({ success: true, date: day, weight_kg: weightKg });
+      const previous = latestLoggedWeight(userId);
+
+      // Relative changes are resolved HERE, against the last real measurement.
+      // Letting the model do the subtraction is how "I lost 1kg" once got
+      // logged as a gain: it worked off a stale number instead of the log.
+      let resolved = weightKg;
+      if (resolved == null) {
+        if (deltaKg == null) {
+          return JSON.stringify({
+            success: false,
+            error: 'Provide weightKg for an absolute weight, or deltaKg for a change.',
+          });
+        }
+        if (previous == null) {
+          return JSON.stringify({
+            success: false,
+            error: 'No previous weight on record, so a change cannot be applied. Ask the user for their current weight.',
+          });
+        }
+        resolved = Math.round((previous + deltaKg) * 10) / 10;
+      }
+
+      if (!Number.isFinite(resolved) || resolved <= 0) {
+        return JSON.stringify({ success: false, error: 'Resulting weight is not a valid number.' });
+      }
+
+      recordWeight(userId, resolved, day);
+      return JSON.stringify({
+        success: true,
+        date: day,
+        weight_kg: resolved,
+        previous_weight_kg: previous,
+      });
     },
     {
       name: 'log_weight',
       description:
-        "Logs (or overwrites) the user's body weight for a given date. Use whenever they report a new weight.",
+        "Logs the user's body weight. Pass weightKg when they state an absolute weight (\"I'm 74 kilos\"). Pass deltaKg when they describe a CHANGE (\"I lost 1kg\" -> deltaKg: -1, \"gained 2\" -> deltaKg: 2) — never do that arithmetic yourself, this tool applies it to their most recent logged weight and returns both numbers.",
       schema: z.object({
-        weightKg: z.number().positive().describe('Body weight in kilograms.'),
+        weightKg: z.number().positive().optional().describe('Absolute body weight in kilograms.'),
+        deltaKg: z.number().optional().describe('Change in kilograms, negative for a loss. Applied to the most recent logged weight.'),
         date: z.string().optional().describe('YYYY-MM-DD. Defaults to today.'),
       }),
     },
@@ -579,7 +454,7 @@ export function buildTools(userId: number): ToolBundle {
       goals?: string;
       trainingDays?: string;
     }) => {
-      const current = loadProfile(userId);
+      const current = requireProfile(userId);
       const merged = { ...current, ...patch };
 
       db.prepare(
@@ -599,25 +474,23 @@ export function buildTools(userId: number): ToolBundle {
         merged.age || null,
         merged.height || null,
         merged.weight || null,
-        merged.fitnessLevel || 'Beginner',
+        merged.fitnessLevel || null,
         merged.medicalIssues || null,
-        merged.availableEquipment || 'Bodyweight only',
+        merged.availableEquipment || null,
         merged.timeCommitment || null,
         merged.goals || '',
         merged.trainingDays || null,
         userId,
       );
 
-      // Recalculate nutrition targets in background (matches profile.ts behavior)
-      calculateNutritionTargets(merged as UserProfile)
-        .then((targets) => {
-          if (!targets) return;
-          db.prepare(
-            `UPDATE profiles SET daily_calories = ?, daily_protein_g = ?, daily_carbs_g = ?, daily_fat_g = ?
-             WHERE user_id = ?`,
-          ).run(targets.calories, targets.proteinG, targets.carbsG, targets.fatG, userId);
-        })
-        .catch((err) => console.error('[Agent] nutrition recalc failed:', err.message));
+      // A weight told to the coach in conversation must land in the weight log
+      // too, or the trend chart and the profile disagree.
+      if (patch.weight) {
+        const weightKg = parseWeightKg(patch.weight);
+        if (weightKg) recordWeight(userId, weightKg);
+      }
+
+      recalcNutritionTargets(userId, merged as UserProfile, 'Agent');
 
       return JSON.stringify({
         success: true,
@@ -677,30 +550,17 @@ export function buildTools(userId: number): ToolBundle {
 
   const auto_regulate_program = tool(
     async () => {
-      const p = loadProfile(userId);
-      if (!p.currentProgram) {
+      const profile = requireProfile(userId);
+      if (!profile.currentProgram) {
         return JSON.stringify({ ok: false, reason: 'No active program to regulate.' });
       }
       const rows = db
         .prepare(
           'SELECT id, date, total_duration_seconds, program_name, exercises FROM workout_sessions WHERE user_id = ? ORDER BY date DESC LIMIT 3',
         )
-        .all(userId) as Array<{
-        id: string;
-        date: string;
-        total_duration_seconds: number;
-        program_name: string | null;
-        exercises: string;
-      }>;
-      const recent: WorkoutSession[] = rows.map((r) => ({
-        id: r.id,
-        userId: p.userId,
-        date: r.date,
-        totalDurationSeconds: r.total_duration_seconds,
-        programName: r.program_name ?? undefined,
-        exercises: JSON.parse(r.exercises || '[]'),
-      }));
-      const { program: adjusted, adjustments } = autoRegulate(p.currentProgram, recent);
+        .all(userId) as Record<string, unknown>[];
+      const recent: WorkoutSession[] = rows.map((row) => rowToSession(row, profile.userId));
+      const { program: adjusted, adjustments } = autoRegulate(profile.currentProgram, recent);
       if (adjustments.length > 0) {
         db.prepare(
           `UPDATE profiles SET current_program = ?, updated_at = datetime('now') WHERE user_id = ?`,

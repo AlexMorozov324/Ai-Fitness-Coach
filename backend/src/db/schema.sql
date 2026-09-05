@@ -3,7 +3,6 @@ CREATE TABLE IF NOT EXISTS users (
   username         TEXT    NOT NULL UNIQUE,
   display_name     TEXT    NOT NULL,
   password_hash    TEXT    NOT NULL,
-  telegram_chat_id TEXT    UNIQUE,
   created_at       TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -46,7 +45,6 @@ CREATE TABLE IF NOT EXISTS chat_messages (
   user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role       TEXT    NOT NULL CHECK(role IN ('user', 'model')),
   text       TEXT    NOT NULL,
-  source     TEXT    NOT NULL DEFAULT 'web' CHECK(source IN ('web', 'telegram')),
   created_at TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -75,14 +73,6 @@ CREATE TABLE IF NOT EXISTS body_weight_logs (
 
 CREATE INDEX IF NOT EXISTS idx_weight_user ON body_weight_logs(user_id, date DESC);
 
-CREATE TABLE IF NOT EXISTS proactive_log (
-  id         INTEGER PRIMARY KEY AUTOINCREMENT,
-  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-  type       TEXT    NOT NULL,
-  sent_at    TEXT    NOT NULL DEFAULT (datetime('now'))
-);
-
-CREATE INDEX IF NOT EXISTS idx_proactive_user ON proactive_log(user_id, type, sent_at DESC);
 
 CREATE TABLE IF NOT EXISTS nutrition_logs (
   id               INTEGER PRIMARY KEY AUTOINCREMENT,

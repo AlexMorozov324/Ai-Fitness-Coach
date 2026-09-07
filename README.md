@@ -175,16 +175,6 @@ npm run frontend   # Vite dev server only
 npm run backend    # Express API only
 ```
 
-### Tests, type checking, build
-
-```bash
-npm test           # backend suite (agent tools, auto-regulation, contracts)
-                   # + frontend suite (pose analyzers / rep-counting FSM)
-npm run typecheck  # tsc --noEmit for both workspaces (both strict)
-npm run build      # production build of both workspaces
-npm run test:evals # OPT-IN live LLM evals — real OpenAI calls, costs money.
-                   # Requires RUN_LLM_EVALS=1 and OPENAI_API_KEY.
-```
 
 ---
 

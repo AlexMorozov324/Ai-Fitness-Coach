@@ -167,13 +167,6 @@ JWT_SECRET=any-long-random-string  # 32+ characters
 npm run dev        # frontend (http://localhost:3000) + backend (:4000)
 ```
 
-> The backend takes ~15–20 s to start because of the LangChain imports. Wait for
-> `Backend running on http://localhost:4000`.
-
-```bash
-npm run frontend   # Vite dev server only
-npm run backend    # Express API only
-```
 
 
 ---
@@ -215,16 +208,6 @@ You:  "How many squats have I done all-time?"
       → get_exercise_history
 ```
 
-### Calibrating rep thresholds
-
-Recorded landmark fixtures live in `frontend/fixtures/`. Replay one against the current thresholds,
-or grid-search for better ones:
-
-```bash
-npx tsx frontend/scripts/replay.ts frontend/fixtures/pushup-set1.json --expect 8
-npx tsx frontend/scripts/replay.ts frontend/fixtures/pushup-set1.json --expect 8 --sweep
-```
-
 ---
 
 ## Project Structure
@@ -252,34 +235,6 @@ npm-workspaces monorepo:
 ├── .env.example
 └── package.json               workspace root
 ```
-
----
-
-## Known Limitations
-
-- **Single person** — the pose model tracks one person; a second person in frame can confuse it.
-- **Camera angle matters** — analyzers assume the documented orientation. A wrong orientation pauses
-  counting with a hint rather than guessing.
-- **Model loads from a CDN** — the first camera session needs internet. Failure shows a "Camera
-  Unavailable" screen with retry.
-- **Voice needs Chrome or Edge** — Firefox and Safari lack the Web Speech API. Rep counting still
-  works.
-- **AI features need a valid OpenAI key** — without one, auth, tracking and analytics still work;
-  program generation, chat, debriefs and macro estimation fail with clear error messages.
-- **Threshold calibration** — thresholds were tuned on live webcam testing. Unusual body proportions
-  or extreme camera angles may need tuning in `EXERCISE_CONFIG` (`frontend/src/lib/pose.ts`).
-
-## Troubleshooting
-
-| Symptom | Fix |
-|---|---|
-| "Camera Unavailable" screen | Allow camera access for the site, close other apps using the camera, press **Try Again**. |
-| No reps counted | Check orientation (side vs facing), make sure the required joints are visible, improve lighting. The live angle overlay shows exactly what the tracker sees. |
-| Chat or program generation errors | Verify `OPENAI_API_KEY` in `.env`, then restart `npm run dev`. |
-| Backend never prints "running" | Port 4000 may be busy — set `PORT` in `.env`. First start takes ~20 s. |
-| No voice cues | Use Chrome or Edge. |
-| Frontend loads but API calls fail | The backend is still starting, or it crashed — check the backend output in the terminal. |
-
 ---
 
 ## Contributors
